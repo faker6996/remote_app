@@ -7,6 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Sessions reconnect by themselves after a network failure and keep their permissions.
+- The remote mouse pointer is shown with its real shape and moves without delay.
+- Several monitors: the viewer chooses which one to see.
+- Keep running in the background with a tray icon, and start with the system.
+- Vietnamese user interface.
+- Fit to window, original size and full screen; special key combinations; figures for frame rate, bandwidth and delay.
+- Recent devices, and a notice on the host that shows who is connected and what they may do.
+- Relay for networks that do not allow direct connections. The signaling server hands out short-lived credentials for it.
+- Everything needed to run your own server, in `deploy/`.
+- Log files with a size limit, without passwords, keys or clipboard content.
+- Automatic checks on Linux, Windows and macOS, and a workflow that builds installers.
+
+### Changed
+
+- Both devices and the signaling server must run this version; it cannot connect to earlier ones.
+- A still picture is no longer sent again and again, and large files no longer slow down the mouse and keyboard.
+- Files are read and written piece by piece, so their size no longer matters for the memory.
+- Memory is given back to the system after each session (Linux).
+- Screen capture on Linux (X11) and Windows is faster and covers all monitors.
+- The bitrate follows the speed of the network.
+- All libraries were updated, among them WebRTC (0.21), Tauri (2.12), React (19) and Vite (8).
+
+### Removed
+
+- The unfinished QUIC server, agent and command-line client.
+
 ### Security
 
 - Received files can no longer be written outside the download folder or replace existing files, and are only saved after the recipient confirms.
@@ -14,12 +42,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The microphone is no longer streamed by default.
 - Unattended access uses OPAQUE instead of sending a password hash, is tied to the encrypted connection, and locks after repeated wrong passwords. Existing passwords must be set again (at least 8 characters); they are now kept in the system keychain.
 - Both devices show a matching verification code before a connection is accepted.
-- The signaling server no longer lets another device take over an ID that is online.
+- The signaling server no longer lets another device take over an ID that is online, no longer tells who is online, and limits connections, messages and guesses.
 - The desktop app has a content security policy.
-
-### Changed
-
-- Both devices and the signaling server must run this version; it cannot connect to earlier ones.
 
 ### Fixed
 
@@ -33,13 +57,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Scrolling goes in the right direction and by the right amount on every host.
 - Middle clicks are sent as middle clicks, drags continue outside the picture, and the screen edges can be reached (macOS hosts keep a small margin because of hot corners).
 - The remote picture is no longer cut off in smaller windows, and the FPS display counts frames instead of tiles.
-
-### Planned
-
-- Hardware-accelerated H.264 / AV1 video encoding (VideoToolbox / NVENC)
-- TURN relay fallback for strict symmetric NATs
-- Multi-monitor selection and viewport switcher
-- Native mobile client (iOS / Android)
+- Text received on Linux stays in the clipboard.
 
 ## [0.2.0] - 2026-09-27
 

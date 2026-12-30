@@ -1,72 +1,46 @@
-# Remote Desktop Platform - Project Status
+# Project status
 
-**Updated:** September 2026  
-**Version:** v0.2.0 Beta  
-**Status:** ✅ Production Architecture & Features Complete (WebRTC, Cross-Platform, File Transfer, Clipboard, Audio)
+Version 0.3.0, in development. Updated on 2026-12-30.
 
----
+The app works from end to end on Linux with X11. It is not ready for a public release: it has not been tried on real Windows and macOS computers or over the internet, and the installers are not signed.
 
-## 📊 Summary of Completed Work
+## Tested
 
-| Module / Milestone | Status | Key Features |
-| :--- | :---: | :--- |
-| **Clean Architecture Monorepo** | ✅ Complete | 9 modular Rust crates with strict Hexagonal / Ports-and-Adapters boundaries |
-| **WebRTC P2P DataChannel Transport** | ✅ Complete | Low-latency WebRTC P2P transport with SCTP packet chunking (`FrameChunk`) |
-| **Signaling Server (`rd-signaling`)** | ✅ Complete | Axum WebSocket server on port 3030 with room-based SDP offer/answer/ICE routing |
-| **Screen Capture (macOS, Windows, Linux)**| ✅ Complete | macOS ScreenCaptureKit/CoreGraphics, Windows Win32 GDI DIB, Linux X11 `x11rb` ZPixmap |
-| **Input Injection (macOS, Windows, Linux)**| ✅ Complete | macOS CGEvent, Windows Win32 SendInput ($0..65535$), Linux X11 XTest |
-| **SCTP Chunking & Reassembly** | ✅ Complete | Automatic frame chunking at 50KB to respect SCTP MTU and avoid buffer drops |
-| **Access Control & AnyDesk UX** | ✅ Complete | 9-digit Peer IDs, Unattended Access (SHA-256), Incoming prompt with permission toggle |
-| **Bidirectional Clipboard Sync** | ✅ Complete | Cross-platform `arboard` background polling (400ms) with anti-reflection loop protection |
-| **Bidirectional File Transfer** | ✅ Complete | 32KB streaming chunks, live progress bar, auto-saving to OS `Downloads` |
-| **Low-Latency Audio Streaming** | ✅ Complete | `cpal` 48kHz 16-bit PCM Stereo audio capture on dedicated thread + Web Audio API playback |
-| **Desktop Application (`rd-desktop`)** | ✅ Complete | Tauri v2 + React 18 + TypeScript + TailwindCSS + Floating Toolbar + Dynamic Quality |
+On one computer (i5-11400, Linux) with virtual X11 screens, release build:
 
----
+| | Result |
+|---|---|
+| CPU of the app without changes on screen, host / viewer | 1–2% / 0.5% of a core |
+| CPU while text scrolls at 30 FPS on 1100×760, host / viewer | 26% / 6% of a core, plus 21% for the WebView of the viewer |
+| The same on 1920×1080, full screen | 66% / 7%, plus 45%. The goal was 30% for the host. |
+| Private memory in a session at 1920×1080, host / viewer | 113 MB / 64 MB, plus 136 MB / 184 MB for the WebView |
+| Private memory of the host after a session with a large file | 38 MB |
+| Time until a key arrives, 95th percentile | 7 ms, 9 ms while a file is sent |
+| File of 300 MB | 3.5 s, identical |
+| 18 sessions in a row | All succeed; memory, threads and open files stay level |
+| Session through a TURN relay (coturn, server image from `deploy/`) | Works, and only while the relay runs |
+| Host frozen for 12 s | The session continues by itself |
+| Signaling server with 5,000 devices | 65 MB of memory, 1.4% of a core, 7 ms for an offer and its answer (99th percentile) |
 
-## 📦 Crate Status Breakdown
+Also tried by hand: connecting with code and with password, wrong password, unknown ID, busy host, clipboard in both directions, remote pointer, both languages, running in the background, starting hidden.
 
-### 1. `rd-core` (Domain & Ports) ✅
-- Defines core entities: `ScreenFrame`, `InputEvent`, `Platform`, `Session`, `Capabilities`.
-- Port traits: `ScreenCapture`, `InputInjector`, `Encoder`, `Decoder`, `Transport`, `Authenticator`, `SessionRepository`.
-- Protocol message definitions (`ProtocolMessage` with 20+ message variants including WebRTC handshake, chunking, audio, clipboard, and file transfer).
+Windows: capture, monitors, pointer position and pointer shapes were tested under Wine.
 
-### 2. `rd-codec` (Encoding & Compression) ✅
-- `JpegEncoder` and `JpegDecoder` with zero-copy BGRA/RGBA to RGB conversion.
-- Dynamic JPEG quality adjustments ($50 \le Q \le 85$).
-- Extensible architecture ready for hardware H.264 / AV1 video encoders.
+## Not tested
 
-### 3. `rd-platform` (OS-Specific Capabilities) ✅
-- **Screen Capture**:
-  - macOS: CoreGraphics / ScreenCaptureKit background loop.
-  - Windows: Win32 GDI `BitBlt` + `GetDIBits` top-down BGRA bitmap.
-  - Linux: X11 `x11rb` `get_image` root window capture.
-- **Input Injection**:
-  - macOS: `CGEvent` mouse move, left/right/middle click, wheel scroll, and physical key code simulation.
-  - Windows: Win32 `SendInput` API with absolute coordinate normalization.
-  - Linux: X11 `xtest_fake_input` for pointer, buttons, and keys.
-- **Clipboard**: Cross-platform `ClipboardManager` with `arboard` and anti-echo loop detection.
-- **Audio**: Dedicated OS thread `AudioCaptureService` using `cpal` converting input samples to 48kHz 16-bit PCM.
+- Windows and macOS on real computers. The macOS code has not even been compiled since the last changes.
+- Wayland on a real desktop
+- Different networks and the internet, packet loss
+- Days of continuous use
 
-### 4. `rd-transport` (Network Protocols) ✅
-- **WebRTC Transport**: `webrtc-rs` DataChannel P2P transport with STUN support (`stun.l.google.com:19302`).
-- **QUIC Transport**: `quinn` with TLS 1.3 encryption (ALPN `rdp/1`).
-- **Signaling Client**: WebSocket client with automatic SDP/candidate serialization.
+## Missing
 
-### 5. `rd-signaling` (WebSocket Signaling Server) ✅
-- Axum WebSocket server on port 3030.
-- Automatic room creation, offer/answer routing, and ICE candidate forwarding.
+- Hardware video encoding, needed for the CPU goal at 1080p
+- Sound of the system (only the microphone can be shared)
+- Signed installers, automatic updates, crash reports
+- Resuming interrupted files
+- A hint when the system keychain stays locked at the start: password access is then off until the password is set again
+- A public server; [Deployment](docs/deployment.md) explains how to run one
+- A legal check of the H.264 patents before selling the app
 
-### 6. `rd-desktop` (Tauri v2 Application) ✅
-- React 18 + TypeScript + Vite + TailwindCSS frontend.
-- Native Tauri backend with Rust command handlers: `start_host_session`, `start_viewer_session`, `send_input`, `send_file`, `set_quality`, `disconnect_session`.
-- Full remote control canvas, floating toolbar, audio playback with Web Audio API, and file progress visualization.
-
----
-
-## 🎯 Verification Matrix
-
-- ✅ `cargo test --workspace` (All crates pass with 0 errors)
-- ✅ `cargo check -p rd-platform --target aarch64-pc-windows-msvc` (Windows compilation verified)
-- ✅ `cargo check -p rd-platform --target aarch64-unknown-linux-gnu` (Linux compilation verified)
-- ✅ `npm run build` in `rd-desktop` (Production bundle passes cleanly)
+Details are in the [production plan](docs/PRODUCTION_PLAN.md) (Vietnamese).

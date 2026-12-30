@@ -1,7 +1,7 @@
 # Licences, known vulnerabilities and sources of dependencies.
 # Run from the repository root:
 #   cargo deny check
-#   cargo deny --manifest-path rd-desktop/src-tauri/Cargo.toml check --config deny.toml
+#   cargo deny --manifest-path rd-desktop/src-tauri/Cargo.toml --config deny.toml check
 
 [graph]
 # Only what the app is built for
@@ -9,6 +9,12 @@ targets = ["x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc", "x86_64-apple-d
 
 [advisories]
 unmaintained = "workspace"
+ignore = [
+    # Timing leaks in crypto-bigint 0.5, which opaque-ke 4 brings along for the NIST curves. The app only
+    # uses Ristretto255 (auth.rs), which curve25519-dalek computes by itself. Remove this with opaque-ke 5,
+    # which is only a pre-release so far.
+    { id = "RUSTSEC-2026-0387", reason = "the affected curves are not used" },
+]
 
 [licenses]
 allow = [

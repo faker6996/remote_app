@@ -128,6 +128,7 @@ export function RemoteScreen({ session, link, onSendFile, onNotice }: Props) {
   const toggleFullscreen = () => {
     const change = document.fullscreenElement ? document.exitFullscreen() : containerRef.current?.requestFullscreen();
     change?.catch(console.error);
+    focusScreen();
   };
   /** Keys should go to the remote device again after using the toolbar */
   const focusScreen = () => canvasRef.current?.focus();
@@ -212,12 +213,12 @@ export function RemoteScreen({ session, link, onSendFile, onNotice }: Props) {
           )}
         </Menu>
         {permissions?.audio && (
-          <IconButton label={muted ? t("Turn sound on") : t("Turn sound off")} onClick={() => changeMuted(!muted)}>
+          <IconButton label={muted ? t("Turn sound on") : t("Turn sound off")} onClick={() => { changeMuted(!muted); focusScreen(); }}>
             {muted ? <IconVolumeOff className="size-4" /> : <IconVolume className="size-4" />}
           </IconButton>
         )}
         {permissions?.files && (
-          <IconButton label={t("Send a file")} onClick={onSendFile}>
+          <IconButton label={t("Send a file")} onClick={() => { onSendFile(); focusScreen(); }}>
             <IconFileUpload className="size-4" />
           </IconButton>
         )}

@@ -188,3 +188,47 @@ impl ProtocolMessage {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Data from the other device must never crash this one, whatever it contains
+    #[test]
+    fn damaged_messages_are_refused() {
+        let messages = [
+            ProtocolMessage::Hello { version: PROTOCOL_VERSION },
+            ProtocolMessage::SessionEnd { reason: "đã kết thúc".into() },
+            ProtocolMessage::ScreenTile { sequence: 9, x: 1, y: 2, width: 64, height: 64, data: vec![7; 300] },
+            ProtocolMessage::FileTransferRequest { transfer_id: "a".into(), file_name: "b".into(), file_size: 1 << 40 },
+            ProtocolMessage::InputEvent(InputEvent::MouseScroll { delta_x: -120, delta_y: 120 }),
+        ];
+        // xorshift, so that a failure can be repeated
+        let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut random = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed as usize
+        };
+        for message in &messages {
+            let bytes = postcard::to_stdvec(message).unwrap();
+            assert_eq!(&postcard::from_bytes::<ProtocolMessage>(&bytes).unwrap(), message);
+            for end in 0..bytes.len() {
+                assert!(postcard::from_bytes::<ProtocolMessage>(&bytes[..end]).is_err(), "cut at {end}");
+            }
+            for _ in 0..50_000 {
+                let mut damaged = bytes.clone();
+                for _ in 0..=random() % 4 {
+                    let at = random() % damaged.len();
+                    damaged[at] = random() as u8;
+                }
+                let _ = postcard::from_bytes::<ProtocolMessage>(&damaged);
+            }
+        }
+        for _ in 0..200_000 {
+            let noise: Vec<u8> = (0..random() % 64).map(|_| random() as u8).collect();
+            let _ = postcard::from_bytes::<ProtocolMessage>(&noise);
+        }
+    }
+}

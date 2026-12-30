@@ -1,7 +1,9 @@
 # Kế hoạch đưa Remote Desktop lên production (v1.0)
 
 > Tiếp nối [PLAN.md](PLAN.md). Mục tiêu: an toàn, chạy bền nhiều ngày, ít RAM/CPU, mượt, cài đặt được trên Windows, macOS và Linux.
-> Trạng thái: bản đề xuất, lập ngày 2026-12-30 từ code tại commit `bf98f2d`.
+> Lập ngày 2026-12-30 từ code tại commit `bf98f2d`; dấu tích và ghi chú cập nhật cùng ngày. Số đo ở phần 1 là của bản trước khi sửa. Số đo hiện tại: [PROJECT_STATUS.md](../PROJECT_STATUS.md).
+>
+> `[x]` là đã làm và đã thử được trên máy phát triển (Linux, X11). `[~]` là mới xong một phần, xem ghi chú.
 
 ## 1. Hiện trạng đo được
 
@@ -56,13 +58,13 @@ Thứ tự phụ thuộc: `0 → 1 → 2 → 3 → 4`. Giai đoạn 5, 6, 7 ch�
 
 ### Giai đoạn 0 — Nền móng và đo lường
 
-- [ ] **0.1** CI cho Linux, Windows, macOS: `fmt`, `clippy`, test, build Tauri, `cargo audit`, `npm audit`.
-- [ ] **0.2** Commit `rd-desktop/package-lock.json` (đang bị `.gitignore`) để build lặp lại được.
-- [ ] **0.3** Thêm `LICENSE-MIT` và `LICENSE-APACHE`: README có dẫn link nhưng file chưa tồn tại. Kiểm tra giấy phép dependency bằng `cargo deny`.
-- [ ] **0.4** Đổi `productName` và tiêu đề cửa sổ (đang là `--rc`), thống nhất version (code 0.1.0, tài liệu 0.2.0).
-- [ ] **0.5** Khởi tạo log trong app Tauri (hiện chưa có nên log bị mất): ghi file xoay vòng, giới hạn dung lượng, không ghi mật khẩu/clipboard/phím.
-- [ ] **0.6** Đưa benchmark codec vào repo (`criterion`); thêm số đo runtime: FPS, thời gian từng bước, RTT, hàng đợi, RSS.
-- [ ] **0.7** Thực hiện D1; cập nhật `README`, `PROJECT_STATUS`, `quick-dev.sh`.
+- [~] **0.1** CI cho Linux, Windows, macOS: `fmt`, `clippy`, test, build Tauri, `cargo audit`, `npm audit`. **Ghi chú:** đã có workflow và kiểm tra cú pháp, nhưng chưa chạy lần nào trên GitHub.
+- [x] **0.2** Commit `rd-desktop/package-lock.json` (đang bị `.gitignore`) để build lặp lại được.
+- [x] **0.3** Thêm `LICENSE-MIT` và `LICENSE-APACHE`: README có dẫn link nhưng file chưa tồn tại. Kiểm tra giấy phép dependency bằng `cargo deny`.
+- [x] **0.4** Đổi `productName` và tiêu đề cửa sổ (đang là `--rc`), thống nhất version (code 0.1.0, tài liệu 0.2.0).
+- [x] **0.5** Khởi tạo log trong app Tauri (hiện chưa có nên log bị mất): ghi file xoay vòng, giới hạn dung lượng, không ghi mật khẩu/clipboard/phím.
+- [x] **0.6** Đưa benchmark codec vào repo (`criterion`); thêm số đo runtime: FPS, thời gian từng bước, RTT, hàng đợi, RSS. **Ghi chú:** số đo ghi vào log mỗi phút và hiện trên thanh công cụ.
+- [x] **0.7** Thực hiện D1; cập nhật `README`, `PROJECT_STATUS`, `quick-dev.sh`.
 
 **Xong khi:** CI xanh trên 3 hệ điều hành và có bảng số nền cho RAM, CPU, độ trễ.
 
@@ -83,19 +85,19 @@ Thứ tự phụ thuộc: `0 → 1 → 2 → 3 → 4`. Giai đoạn 5, 6, 7 ch�
 
 ### Giai đoạn 2 — Tái cấu trúc phiên để chạy bền
 
-- [ ] **2.1** Tách `lib.rs` (1.369 dòng) thành `commands`, `session/host`, `session/viewer`, `files`, `clipboard`, `video`.
-- [ ] **2.2** Một máy trạng thái duy nhất: `Idle → Connecting → Authenticating → Active → Reconnecting → Closed`.
-- [ ] **2.3** Dùng `CancellationToken` + `JoinSet` cho mọi task. Task con đã được huỷ theo task cha (`AbortOnDrop`, làm cùng GĐ 1); còn lại là tắt êm và thay thế cách huỷ cứng.
-- [ ] **2.4** Host tự quay về chế độ chờ sau mỗi phiên, giữ nguyên ID. Đã xong phần host quay về chờ (GĐ 1). Còn lại: làm viewer vẫn đang tắt vai trò host, dù giao diện vẫn hiện ID cũ.
-- [ ] **2.5** Không giữ khoá `AppState` khi đang chờ mạng (`send_input`, `send_key` đang làm vậy).
-- [ ] **2.6** Gom phần chia/ghép chunk đang lặp nhiều chỗ thành một module có test.
-- [ ] **2.7** Tách `App.tsx` (1.456 dòng) thành component và hook; đổi nút tắt tiếng không được đăng ký lại toàn bộ sự kiện.
+- [x] **2.1** Tách `lib.rs` (1.369 dòng) thành `commands`, `session/host`, `session/viewer`, `files`, `clipboard`, `video`.
+- [x] **2.2** Một máy trạng thái duy nhất: `Idle → Connecting → Authenticating → Active → Reconnecting → Closed`.
+- [x] **2.3** Dùng `CancellationToken` + `JoinSet` cho mọi task. Task con đã được huỷ theo task cha (`AbortOnDrop`, làm cùng GĐ 1); còn lại là tắt êm và thay thế cách huỷ cứng.
+- [x] **2.4** Host tự quay về chế độ chờ sau mỗi phiên, giữ nguyên ID. Đã xong phần host quay về chờ (GĐ 1). Còn lại: làm viewer vẫn đang tắt vai trò host, dù giao diện vẫn hiện ID cũ.
+- [x] **2.5** Không giữ khoá `AppState` khi đang chờ mạng (`send_input`, `send_key` đang làm vậy).
+- [x] **2.6** Gom phần chia/ghép chunk đang lặp nhiều chỗ thành một module có test.
+- [x] **2.7** Tách `App.tsx` (1.456 dòng) thành component và hook; đổi nút tắt tiếng không được đăng ký lại toàn bộ sự kiện.
 
 **Xong khi:** chạy 200 lần kết nối/ngắt tự động, số task, thread và file descriptor về đúng mức ban đầu.
 
 ### Giai đoạn 3 — Đường truyền
 
-- [ ] **3.1** Tách kênh theo D3:
+- [x] **3.1** Tách kênh theo D3: **Ghi chú:** có 4 kênh. Chuột/phím đi chung kênh `control`. Kênh `video` tin cậy và đúng thứ tự: host không xếp hàng khung hình nên không bị dồn.
 
   | Kênh | Kiểu | Khi nghẽn |
   |---|---|---|
@@ -105,34 +107,34 @@ Thứ tự phụ thuộc: `0 → 1 → 2 → 3 → 4`. Giai đoạn 5, 6, 7 ch�
   | `audio` | Không thứ tự, không gửi lại | Bỏ gói cũ |
   | `file` | Tin cậy | Nhường băng thông cho kênh khác |
 
-- [ ] **3.2** Chống dồn hàng đợi bằng `buffered_amount`: vượt ngưỡng thì bỏ khung chưa mã hoá, không xếp hàng.
-- [ ] **3.3** Thêm `Hello` có phiên bản và tính năng hỗ trợ, `Ping/Pong`, `RequestKeyframe`, `SetQuality`. Giới hạn kích thước gói trước khi giải mã.
-- [ ] **3.4** Đã kết thúc phiên khi PeerConnection báo hỏng, mất khoảng 30 giây (GĐ 1). Còn lại: heartbeat để phát hiện nhanh hơn; tự nối lại bằng ICE restart, giữ nguyên quyền của phiên.
+- [x] **3.2** Chống dồn hàng đợi bằng `buffered_amount`: vượt ngưỡng thì bỏ khung chưa mã hoá, không xếp hàng.
+- [x] **3.3** Thêm `Hello` có phiên bản và tính năng hỗ trợ, `Ping/Pong`, `RequestKeyframe`, `SetQuality`. Giới hạn kích thước gói trước khi giải mã.
+- [x] **3.4** Đã kết thúc phiên khi PeerConnection báo hỏng, mất khoảng 30 giây (GĐ 1). Còn lại: heartbeat để phát hiện nhanh hơn; tự nối lại bằng ICE restart, giữ nguyên quyền của phiên. **Ghi chú:** nối lại bằng kết nối mới kèm khoá bí mật của phiên, không dùng ICE restart. Phát hiện mất kết nối sau 8 giây.
 - [x] **3.5** Sửa trao đổi ICE: tách chiều gửi và nhận. Candidate đến sớm hơn offer/answer được giữ lại thay vì bị mất (làm cùng GĐ 1).
-- [ ] **3.6** Tự điều chỉnh bitrate/FPS theo RTT, mất gói và độ dài hàng đợi.
-- [ ] **3.7** Thử nghiệm sớm: so kênh `video` với RTP track ở mất gói 1%, 3%, 5% (`tc netem`). Chọn phương án tốt hơn trước khi sang GĐ 4.
-- [ ] **3.8** Đánh giá nâng cấp `webrtc` 0.11.
+- [x] **3.6** Tự điều chỉnh bitrate/FPS theo RTT, mất gói và độ dài hàng đợi. **Ghi chú:** chỉ chỉnh bitrate theo tốc độ gửi thực tế; FPS tự giảm khi mạng chậm.
+- [ ] **3.7** Thử nghiệm sớm: so kênh `video` với RTP track ở mất gói 1%, 3%, 5% (`tc netem`). Chọn phương án tốt hơn trước khi sang GĐ 4. **Ghi chú:** chưa làm.
+- [x] **3.8** Đánh giá nâng cấp `webrtc` 0.11. **Ghi chú:** đã lên 0.21.
 
 **Xong khi:** gửi file 1 GB, độ trễ chuột tăng không quá 20 ms; mất mạng 10 giây tự nối lại được.
 
 ### Giai đoạn 4 — Hiệu năng và RAM
 
 **CPU và độ mượt** (theo thứ tự lợi ích)
-- [ ] **4.1** Bỏ qua khung không đổi cho cả H.264; màn hình đứng yên thì giảm nhịp chụp, có thao tác thì tăng lại ngay.
-- [ ] **4.2** Đổi màu bằng SIMD; mục tiêu < 1,5 ms ở 1080p.
-- [ ] **4.3** Cấu hình encoder thật: bitrate, FPS, chế độ nội dung màn hình, đa luồng. Hiện `with_bitrate(2500)` không có tác dụng vì encoder được tạo bằng cấu hình mặc định.
-- [ ] **4.4** Chỉ gửi khung khoá khi được yêu cầu, thay cho mỗi 60 khung.
-- [ ] **4.5** Chạy capture và encode trên thread riêng, không chặn Tokio.
-- [ ] **4.6** Encoder phần cứng, tự lùi về phần mềm: Media Foundation (Windows), VideoToolbox (macOS), VA-API (Linux).
-- [ ] **4.7** Gửi khung hình lên giao diện bằng Tauri Channel dạng nhị phân, bỏ base64 trong JSON (base64 làm dữ liệu phình khoảng 33%).
+- [x] **4.1** Bỏ qua khung không đổi cho cả H.264; màn hình đứng yên thì giảm nhịp chụp, có thao tác thì tăng lại ngay.
+- [x] **4.2** Đổi màu bằng SIMD; mục tiêu < 1,5 ms ở 1080p.
+- [x] **4.3** Cấu hình encoder thật: bitrate, FPS, chế độ nội dung màn hình, đa luồng. Hiện `with_bitrate(2500)` không có tác dụng vì encoder được tạo bằng cấu hình mặc định.
+- [x] **4.4** Chỉ gửi khung khoá khi được yêu cầu, thay cho mỗi 60 khung.
+- [x] **4.5** Chạy capture và encode trên thread riêng, không chặn Tokio.
+- [ ] **4.6** Encoder phần cứng, tự lùi về phần mềm: Media Foundation (Windows), VideoToolbox (macOS), VA-API (Linux). **Ghi chú:** chưa làm.
+- [x] **4.7** Gửi khung hình lên giao diện bằng Tauri Channel dạng nhị phân, bỏ base64 trong JSON (base64 làm dữ liệu phình khoảng 33%).
 - [x] **4.8** Codec khai báo theo SPS thực tế. Không có `VideoDecoder`, giải mã lỗi hoặc không ra hình thì tự chuyển JPEG và báo cho người dùng. Đã gặp trên Linux có card NVIDIA (thử trong Xvfb): GStreamer chọn `nvh264dec` và từ chối luồng. Việc còn lại: tìm cách để máy đó vẫn dùng được H.264.
 
 **RAM**
-- [ ] **4.9** Bể đệm cố định 3 khung, dùng lại thay vì cấp phát mỗi khung (một khung BGRA 1080p là 8,3 MB, 4K là 33 MB).
-- [ ] **4.10** Bỏ bản sao thừa: Wayland và macOS đang copy cả khung mỗi lần `capture()`.
-- [ ] **4.11** Mọi hàng đợi có giới hạn; kênh âm thanh hiện không giới hạn.
-- [ ] **4.12** File đọc/ghi theo luồng từ đĩa. Bên nhận đã ghi thẳng xuống đĩa (làm cùng GĐ 1). Bên gửi vẫn nạp cả file vào RAM và đổi thành mảng số JSON khi qua IPC.
-- [ ] **4.13** Ẩn cửa sổ xuống tray thì giải phóng canvas, decoder và AudioContext.
+- [x] **4.9** Bể đệm cố định 3 khung, dùng lại thay vì cấp phát mỗi khung (một khung BGRA 1080p là 8,3 MB, 4K là 33 MB).
+- [x] **4.10** Bỏ bản sao thừa: Wayland và macOS đang copy cả khung mỗi lần `capture()`. **Ghi chú:** macOS chưa biên dịch lại.
+- [x] **4.11** Mọi hàng đợi có giới hạn; kênh âm thanh hiện không giới hạn.
+- [x] **4.12** File đọc/ghi theo luồng từ đĩa. Bên nhận đã ghi thẳng xuống đĩa (làm cùng GĐ 1). Bên gửi vẫn nạp cả file vào RAM và đổi thành mảng số JSON khi qua IPC. **Ghi chú:** file bị đứt phải gửi lại từ đầu.
+- [x] **4.13** Ẩn cửa sổ xuống tray thì giải phóng canvas, decoder và AudioContext. **Ghi chú:** đóng cửa sổ thì dừng xem.
 
 **Xong khi:** đạt các mục CPU, RAM, FPS ở phần 2; CI báo đỏ nếu benchmark chậm đi quá 15%.
 
@@ -141,10 +143,10 @@ Thứ tự phụ thuộc: `0 → 1 → 2 → 3 → 4`. Giai đoạn 5, 6, 7 ch�
 - [x] **5.1** Phím: viewer đổi mã vật lý W3C sang mã evdev, host đổi tiếp sang mã của hệ điều hành (`keymap.rs`). Đủ F1–F12, Delete, Home/End, PageUp/Down, numpad, phím bổ trợ bên phải. Đã thử thật trên X11; Windows và macOS mới biên dịch và kiểm tra bảng mã.
 - [x] **5.2** Nhả toàn bộ phím/chuột đang giữ khi mất focus hoặc ngắt kết nối; viewer im lặng 3 giây trong lúc giữ phím thì host cũng tự nhả.
 - [x] **5.3** Chuẩn hoá cuộn: dương là xuống/phải, 120 là một nấc; mỗi hệ điều hành tự đổi sang đơn vị của mình.
-- [ ] **5.4** Gửi con trỏ chuột riêng (X11 và GDI không chụp con trỏ), vẽ ngay ở viewer để thấy mượt.
-- [ ] **5.5** Thu âm hệ thống: WASAPI loopback, ScreenCaptureKit, PipeWire monitor. Nén Opus, phát bằng AudioWorklet có bộ đệm chống giật.
-- [ ] **5.6** Clipboard trên X11: nội dung nhận về bị mất ngay nếu máy không có trình quản lý clipboard, vì app nhả quyền sở hữu sau khi ghi. Phải giữ đối tượng `Clipboard` sống.
-- [ ] **5.7** Báo cho viewer biết host cấp quyền nào, để ẩn nút không dùng được và không gửi clipboard khi bị từ chối (cần đổi giao thức, làm cùng 3.3).
+- [x] **5.4** Gửi con trỏ chuột riêng (X11 và GDI không chụp con trỏ), vẽ ngay ở viewer để thấy mượt. **Ghi chú:** Wayland và macOS vẽ con trỏ thẳng vào hình.
+- [ ] **5.5** Thu âm hệ thống: WASAPI loopback, ScreenCaptureKit, PipeWire monitor. Nén Opus, phát bằng AudioWorklet có bộ đệm chống giật. **Ghi chú:** chưa làm; hiện chỉ có micro, không nén.
+- [x] **5.6** Clipboard trên X11: nội dung nhận về bị mất ngay nếu máy không có trình quản lý clipboard, vì app nhả quyền sở hữu sau khi ghi. Phải giữ đối tượng `Clipboard` sống.
+- [x] **5.7** Báo cho viewer biết host cấp quyền nào, để ẩn nút không dùng được và không gửi clipboard khi bị từ chối (cần đổi giao thức, làm cùng 3.3).
 
 | | Việc cần làm |
 |---|---|
@@ -157,35 +159,35 @@ Thứ tự phụ thuộc: `0 → 1 → 2 → 3 → 4`. Giai đoạn 5, 6, 7 ch�
 
 ### Giai đoạn 6 — Trải nghiệm mượt
 
-- [ ] **6.1** Trạng thái rõ ràng: đang tìm máy, chờ chấp nhận, đang nối lại; lỗi kèm cách xử lý.
-- [ ] **6.2** Màn hình cấp quyền lần đầu cho macOS và Wayland.
-- [ ] **6.3** Host luôn thấy ai đang xem, đang có quyền gì và nút ngắt ngay.
-- [ ] **6.4** Danh sách máy gần đây, đặt tên máy, nhớ cài đặt. Địa chỉ server đưa vào Cài đặt.
-- [ ] **6.5** Khay hệ thống, khởi động cùng máy, chế độ truy cập không người trực thật sự (mật khẩu hiện mất khi tắt app).
-- [ ] **6.6** Vừa khung / 100% / toàn màn hình, gửi tổ hợp phím đặc biệt, bảng số liệu FPS–RTT–bitrate.
-- [ ] **6.7** Chuyển "same_pc" thành tuỳ chọn cho nhà phát triển; mặc định điều khiển đầy đủ.
-- [ ] **6.8** Tiếng Việt và tiếng Anh; dùng được bằng bàn phím; độ tương phản đạt chuẩn AA.
+- [x] **6.1** Trạng thái rõ ràng: đang tìm máy, chờ chấp nhận, đang nối lại; lỗi kèm cách xử lý.
+- [~] **6.2** Màn hình cấp quyền lần đầu cho macOS và Wayland. **Ghi chú:** macOS có thông báo thiếu quyền; Wayland dùng hộp thoại của hệ thống, app chưa giải thích trước.
+- [x] **6.3** Host luôn thấy ai đang xem, đang có quyền gì và nút ngắt ngay.
+- [~] **6.4** Danh sách máy gần đây, đặt tên máy, nhớ cài đặt. Địa chỉ server đưa vào Cài đặt. **Ghi chú:** chưa đặt tên máy được.
+- [x] **6.5** Khay hệ thống, khởi động cùng máy, chế độ truy cập không người trực thật sự (mật khẩu hiện mất khi tắt app).
+- [x] **6.6** Vừa khung / 100% / toàn màn hình, gửi tổ hợp phím đặc biệt, bảng số liệu FPS–RTT–bitrate.
+- [x] **6.7** Chuyển "same_pc" thành tuỳ chọn cho nhà phát triển; mặc định điều khiển đầy đủ.
+- [~] **6.8** Tiếng Việt và tiếng Anh; dùng được bằng bàn phím; độ tương phản đạt chuẩn AA. **Ghi chú:** có tiếng Việt và tiếng Anh; chưa đo độ tương phản.
 
 **Xong khi:** người dùng mới tự cài và kết nối được trong 2 phút, không cần hướng dẫn.
 
 ### Giai đoạn 7 — Hạ tầng và phát hành
 
-- [ ] **7.1** Client hỗ trợ `wss://` (`tokio-tungstenite` đang khai báo không có tính năng TLS) và địa chỉ server mặc định thật thay cho `localhost`.
-- [ ] **7.2** Signaling: giới hạn tần suất (kích thước gói, thời gian chờ và heartbeat đã xong ở GĐ 1); tắt êm; `/health` và metrics.
-- [ ] **7.3** TURN (coturn) với tài khoản ngắn hạn do signaling cấp, thay cho mật khẩu cố định trong biến môi trường.
-- [ ] **7.4** Docker Compose: signaling + coturn + reverse proxy TLS; cảnh báo khi dịch vụ ngừng.
-- [ ] **7.5** Bộ cài: MSI/NSIS, DMG, DEB/RPM/AppImage. Ký số Windows, ký và notarize macOS.
-- [ ] **7.6** Tự cập nhật có chữ ký, kênh beta/stable, quay lại bản cũ được.
-- [ ] **7.7** Báo lỗi crash chỉ khi người dùng đồng ý; tài liệu quyền riêng tư.
+- [~] **7.1** Client hỗ trợ `wss://` (`tokio-tungstenite` đang khai báo không có tính năng TLS) và địa chỉ server mặc định thật thay cho `localhost`. **Ghi chú:** có `wss://`; chưa có server công khai để đặt làm mặc định, đặt lúc build bằng `VITE_SIGNALING_URL`.
+- [x] **7.2** Signaling: giới hạn tần suất (kích thước gói, thời gian chờ và heartbeat đã xong ở GĐ 1); tắt êm; `/health` và metrics.
+- [x] **7.3** TURN (coturn) với tài khoản ngắn hạn do signaling cấp, thay cho mật khẩu cố định trong biến môi trường.
+- [~] **7.4** Docker Compose: signaling + coturn + reverse proxy TLS; cảnh báo khi dịch vụ ngừng. **Ghi chú:** chưa có cảnh báo khi dịch vụ ngừng.
+- [~] **7.5** Bộ cài: MSI/NSIS, DMG, DEB/RPM/AppImage. Ký số Windows, ký và notarize macOS. **Ghi chú:** workflow tạo bộ cài, chưa ký số.
+- [ ] **7.6** Tự cập nhật có chữ ký, kênh beta/stable, quay lại bản cũ được. **Ghi chú:** chưa làm.
+- [ ] **7.7** Báo lỗi crash chỉ khi người dùng đồng ý; tài liệu quyền riêng tư. **Ghi chú:** chưa làm.
 
 **Xong khi:** cài từ bộ cài trên máy sạch, kết nối qua hai mạng khác nhau, kể cả khi buộc đi qua TURN.
 
 ### Giai đoạn 8 — Kiểm thử bền và phát hành
 
-- [ ] **8.1** Chạy liên tục 72 giờ trên cả 3 hệ điều hành, ghi RSS, CPU, task, file descriptor mỗi phút.
-- [ ] **8.2** Giả lập mạng xấu: mất gói 1–5%, trễ 50–200 ms, đổi Wi-Fi sang 4G, máy ngủ rồi thức.
-- [ ] **8.3** Fuzz bộ giải mã giao thức và tên file.
-- [ ] **8.4** Tải signaling: 5.000 máy cùng trực tuyến.
+- [ ] **8.1** Chạy liên tục 72 giờ trên cả 3 hệ điều hành, ghi RSS, CPU, task, file descriptor mỗi phút. **Ghi chú:** chưa làm.
+- [~] **8.2** Giả lập mạng xấu: mất gói 1–5%, trễ 50–200 ms, đổi Wi-Fi sang 4G, máy ngủ rồi thức. **Ghi chú:** mới thử host treo 12 giây.
+- [~] **8.3** Fuzz bộ giải mã giao thức và tên file. **Ghi chú:** có test dữ liệu hỏng ngẫu nhiên và tên file xấu, chưa fuzz dài.
+- [x] **8.4** Tải signaling: 5.000 máy cùng trực tuyến. **Ghi chú:** thử trên một máy: 65 MB RAM, 1,4% một nhân.
 - [ ] **8.5** Rà soát bảo mật độc lập phần xác thực, file và cập nhật.
 - [ ] **8.6** Beta với người dùng thật, sửa hết lỗi nghiêm trọng rồi mới gắn v1.0.
 

@@ -4437,6 +4437,7 @@ dependencies = [
  "async-trait",
  "hmac 0.12.1",
  "keyring",
+ "libc",
  "opaque-ke",
  "rand 0.10.5",
  "rand_core 0.6.4",

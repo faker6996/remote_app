@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rd_core::{CodecType, InputEvent, ProtocolMessage, SessionPermissions, StreamQuality};
-use tauri::State;
+use tauri::{State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
@@ -174,16 +174,23 @@ pub fn set_audio_muted(muted: bool, app: State<App>) {
 /// Let the user pick a file and send it. Returns once the other device has saved it, with `false`
 /// if the user picked none.
 #[tauri::command]
-pub async fn send_file(app: State<'_, App>) -> Result<bool, String> {
+pub async fn send_file(app: State<'_, App>, window: WebviewWindow) -> Result<bool, String> {
+    /// Held while the user chooses a file, so that a second click does not open a second dialog
+    static CHOOSING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     let session = app.session()?;
     if !session.permissions.files {
         return Err("Files are not allowed in this session".into());
     }
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    app.handle.dialog().file().pick_file(move |file| {
-        let _ = tx.send(file);
-    });
-    let Some(file) = rx.await.ok().flatten() else { return Ok(false) };
+    let file = {
+        let Ok(_choosing) = CHOOSING.try_lock() else { return Ok(false) };
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        app.handle.dialog().file().set_parent(&window).pick_file(move |file| {
+            let _ = tx.send(file);
+        });
+        rx.await.ok().flatten()
+    };
+    let Some(file) = file else { return Ok(false) };
     let path = file.into_path().map_err(|e| e.to_string())?;
     let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
     files::send(&session.transport, &session.files, &path, |id, percent| {

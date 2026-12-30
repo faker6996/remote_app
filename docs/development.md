@@ -1,280 +1,82 @@
-# Development Guide
+# Development
 
-## Prerequisites
+## Set up
 
-### Rust Development
-
-- **Rust 1.80+**: Install via [rustup](https://rustup.rs/)
-- **Cargo**: Comes with Rust installation
-
-### Platform-Specific Requirements
-
-#### Windows
-
-- Visual Studio 2019+ with "Desktop development with C++" workload
-- Windows SDK
-
-#### Linux (Ubuntu/Debian)
+Rust 1.92 or newer and Node.js 22 are needed. On Debian and Ubuntu, this installs the libraries:
 
 ```bash
-sudo apt install -y \
-    build-essential \
-    pkg-config \
-    libx11-dev \
-    libxrandr-dev \
-    libxtst-dev
+scripts/setup.sh
 ```
 
-#### macOS
+On Windows, install the Visual Studio Build Tools with C++; on macOS, the Xcode command line tools.
+
+## Run
 
 ```bash
-xcode-select --install
+scripts/quick-dev.sh          # signaling server and app
 ```
 
-## Getting Started
-
-### 1. Clone and Setup
+To try both sides on one computer, start a second app with its own settings folder. Only one app runs per user session, so it also needs its own D-Bus session:
 
 ```bash
-git clone <repo-url>
-cd remote-desktop
-
-# Run setup script (installs Rust if needed)
-./scripts/setup.sh
+HOME=/tmp/second dbus-run-session rd-desktop/src-tauri/target/debug/rd-desktop
 ```
 
-### 2. Build Project
+| Variable | Effect |
+|---|---|
+| `RUST_LOG` | Log level, such as `debug` |
+| `VITE_SIGNALING_URL` | When building: the server that new installations use |
+| `RD_RELAY_ONLY` | When set, the app only connects through TURN. For checking the TURN server. |
+
+The log is in the data folder of the app: `~/.local/share/com.bachtv.rd/logs` on Linux, `%LOCALAPPDATA%\com.bachtv.rd\logs` on Windows, `~/Library/Logs/com.bachtv.rd` on macOS.
+
+## Check
+
+There are two workspaces, so most commands are needed twice:
 
 ```bash
-# Check for compilation errors
-cargo check --workspace
-
-# Build all crates
-cargo build --workspace
-
-# Build in release mode
-cargo build --workspace --release
+cargo fmt --all && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
+(cd rd-desktop && npm run build)      # the app does not compile without the page
+(cd rd-desktop/src-tauri && cargo fmt && cargo clippy --all-targets -- -D warnings && cargo test)
 ```
 
-### 3. Run Tests
+Some tests need a display. They move the pointer and press keys, so run them on a virtual one:
 
 ```bash
-# Run all tests
-cargo test --workspace
-
-# Run tests for specific crate
-cargo test -p rd-core
-
-# Run with logging
-RUST_LOG=debug cargo test
+xvfb-run -s '-screen 0 1280x800x24' cargo test -p rd-platform -- --ignored linux
 ```
 
-## Project Structure
-
-```
-remote-desktop/
-├── crates/           # Rust workspace
-│   ├── rd-core       # Domain models & business logic
-│   ├── rd-codec      # Video encoding/decoding
-│   ├── rd-transport  # QUIC network layer
-│   ├── rd-platform   # OS-specific implementations
-│   ├── rd-server     # Signaling server
-│   ├── rd-agent      # Agent service
-│   ├── rd-client     # Client library
-│   └── rd-cli        # CLI tool
-├── desktop/          # Tauri desktop app (TODO)
-├── config/           # Configuration files
-├── scripts/          # Build & dev scripts
-└── docs/             # Documentation
-```
-
-## Running Components
-
-### Server
+Licences and known vulnerabilities, with [cargo-deny](https://github.com/EmbarkStudios/cargo-deny):
 
 ```bash
-# Development mode
-./scripts/dev-server.sh
-
-# Or manually
-RUST_LOG=info cargo run --bin rd-server
+cargo deny check
+cargo deny --manifest-path rd-desktop/src-tauri/Cargo.toml --config deny.toml check
 ```
 
-### Agent
+Codec speed:
 
 ```bash
-# Development mode
-./scripts/dev-agent.sh
-
-# Or manually
-RUST_LOG=info cargo run --bin rd-agent
+cargo bench -p rd-codec
 ```
 
-### CLI Client
+GitHub Actions runs all of this except the benchmark on Linux, Windows and macOS.
 
-```bash
-# List agents
-cargo run --bin rd-cli -- list
+## Update libraries
 
-# Connect to agent
-cargo run --bin rd-cli -- connect <agent-id>
+Some versions are held back because newer ones need a newer Rust than 1.92:
 
-# Debug transport
-cargo run --bin rd-cli -- debug -s 127.0.0.1:4433
-```
+- `tokio` stays at 1.54.1 in both `Cargo.lock` files. `cargo update` moves it, so afterwards run `cargo update -p tokio --precise 1.54.1` in both workspaces.
+- Tauri stays at 2.12, for the crate and the npm packages alike. Their minor versions must match.
+- `rand_core` 0.6, `sha2` 0.10 and `hmac` 0.12 in the app belong to `opaque-ke` 4.0. Update to version 5 once it is released: it also removes the exception in `deny.toml`.
 
-## Development Workflow
+`rust-version` in `Cargo.toml`, the workflows and `deploy/Dockerfile` name the Rust version; change them together.
 
-### Adding a New Feature
+## Release
 
-1. **Domain-first**: Start with domain models in `rd-core`
-2. **Define ports**: Add trait definitions if needed
-3. **Implement adapters**: Add concrete implementations in infrastructure crates
-4. **Wire up**: Integrate in application layer or binaries
-5. **Test**: Add unit tests and integration tests
+1. Set the version in `Cargo.toml`, `rd-desktop/package.json`, `rd-desktop/src-tauri/Cargo.toml` and `tauri.conf.json`, and describe the changes in `CHANGELOG.md`.
+2. Set the repository variable `SIGNALING_URL` once, such as `wss://rd.example.com`.
+3. Push a tag such as `v0.3.0`. The workflow builds the installers and attaches them to a draft release.
 
-### Example: Adding a New Codec
+On Linux, H.264 needs the GStreamer plugins that the `.deb` recommends; without them the app uses JPEG. In the `.rpm` the names of the required packages have not been tested.
 
-```rust
-// 1. Add codec type to rd-core/src/domain/models.rs
-pub enum CodecType {
-    Jpeg,
-    H264,
-    VP9,  // NEW
-}
-
-// 2. Create implementation in rd-codec/src/vp9.rs
-pub struct VP9Encoder { ... }
-
-#[async_trait]
-impl Encoder for VP9Encoder {
-    async fn encode(&mut self, frame: &ScreenFrame) -> Result<Vec<u8>, CodecError> {
-        // Implementation
-    }
-}
-
-// 3. Export in rd-codec/src/lib.rs
-pub mod vp9;
-pub use vp9::VP9Encoder;
-
-// 4. Use in agent config
-[encoder]
-codec = "vp9"
-```
-
-## Code Style
-
-### Formatting
-
-```bash
-# Format all code
-cargo fmt --all
-
-# Check formatting
-cargo fmt --all -- --check
-```
-
-### Linting
-
-```bash
-# Run clippy
-cargo clippy --workspace -- -D warnings
-
-# Auto-fix some issues
-cargo clippy --workspace --fix
-```
-
-### Pre-commit Checks
-
-```bash
-# Run before committing
-cargo fmt --all
-cargo clippy --workspace
-cargo test --workspace
-```
-
-## Debugging
-
-### Logging Levels
-
-```bash
-# All logs
-RUST_LOG=trace cargo run --bin rd-server
-
-# Specific module
-RUST_LOG=rd_transport=debug cargo run --bin rd-agent
-
-# Multiple modules
-RUST_LOG=rd_core=info,rd_transport=debug cargo run
-```
-
-### VS Code Debugging
-
-Install [rust-analyzer](https://rust-analyzer.github.io/) extension and use launch configurations:
-
-```json
-{
-  "type": "lldb",
-  "request": "launch",
-  "name": "Debug rd-server",
-  "cargo": {
-    "args": ["build", "--bin=rd-server"],
-    "filter": {
-      "name": "rd-server",
-      "kind": "bin"
-    }
-  },
-  "args": [],
-  "cwd": "${workspaceFolder}",
-  "env": {
-    "RUST_LOG": "debug"
-  }
-}
-```
-
-## Performance Profiling
-
-### CPU Profiling
-
-```bash
-# Install flamegraph
-cargo install flamegraph
-
-# Profile agent
-sudo flamegraph -- cargo run --release --bin rd-agent
-```
-
-### Memory Profiling
-
-```bash
-# Install valgrind
-sudo apt install valgrind
-
-# Run with memcheck
-valgrind --leak-check=full ./target/debug/rd-agent
-```
-
-## Common Issues
-
-### Issue: QUIC connection fails
-
-**Solution**: Check firewall settings, ensure port 4433 is open.
-
-### Issue: Screen capture returns black frames (Windows)
-
-**Solution**: Ensure app is running with proper permissions. DXGI requires desktop access.
-
-### Issue: Input injection not working (Linux)
-
-**Solution**: Check X11 permissions, ensure XTEST extension is enabled.
-
-## Contributing
-
-See [CONTRIBUTING.md](../CONTRIBUTING.md) for contribution guidelines.
-
-## Resources
-
-- [Rust Book](https://doc.rust-lang.org/book/)
-- [Tokio Tutorial](https://tokio.rs/tokio/tutorial)
-- [Quinn Documentation](https://docs.rs/quinn/)
-- [Clean Architecture](https://blog.cleancoder.com/uncle-bob/2012/08/13/the-clean-architecture.html)
+The installers are not signed. Windows and macOS warn about them until certificates are added.

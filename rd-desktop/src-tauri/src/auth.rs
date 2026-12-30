@@ -22,8 +22,8 @@ use opaque_ke::{
     CredentialFinalization, CredentialRequest, CredentialResponse, ServerLogin, ServerLoginParameters,
     ServerRegistration, ServerSetup,
 };
-use rd_core::{ProtocolMessage, SessionPermissions, Transport, PROTOCOL_VERSION};
 use rand_core::{OsRng, RngCore};
+use rd_core::{ProtocolMessage, SessionPermissions, Transport, PROTOCOL_VERSION};
 use sha2::{Digest, Sha256};
 use tracing::{info, warn};
 

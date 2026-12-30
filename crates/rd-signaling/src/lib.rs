@@ -38,6 +38,8 @@ use limits::{Admission, Bucket, Clients};
 
 /// An SDP for data channels is about 1 KB.
 const MAX_MESSAGE_SIZE: usize = 64 * 1024;
+/// The default of 128 KB for each device would take most of the memory. Larger messages still fit.
+const READ_BUFFER_SIZE: usize = 4 * 1024;
 const MAX_ID_LEN: usize = 32;
 const MAX_TOKEN_LEN: usize = 128;
 /// Messages queued for one peer before new ones are dropped.
@@ -131,7 +133,9 @@ async fn ws_handler(
         state.metrics.refused.fetch_add(1, Ordering::Relaxed);
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     };
-    ws.max_message_size(MAX_MESSAGE_SIZE).on_upgrade(move |socket| handle_socket(socket, state, admission))
+    ws.max_message_size(MAX_MESSAGE_SIZE)
+        .read_buffer_size(READ_BUFFER_SIZE)
+        .on_upgrade(move |socket| handle_socket(socket, state, admission))
 }
 
 /// The proxy adds the address it sees at the end; everything before it comes from the client

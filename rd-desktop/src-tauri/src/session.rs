@@ -142,8 +142,22 @@ pub async fn run(
             let _ = tokio::time::timeout(Duration::from_secs(1), transport.send_msg(&goodbye)).await;
         }
         transport.close_after_flush().await;
+        drop(transport);
+        // Let the last tasks of the connection finish first
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let _ = tokio::task::spawn_blocking(release_memory).await;
     });
     end
+}
+
+/// Give the memory of the video and network buffers back to the system. By itself, glibc keeps tens
+/// of megabytes for later, which an app that waits for days does not need.
+fn release_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: may be called at any time from any thread
+    unsafe {
+        libc::malloc_trim(0);
+    }
 }
 
 async fn first_end(tasks: &mut Tasks) -> End {

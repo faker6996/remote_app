@@ -1,3 +1,5 @@
+> **Outdated.** This describes an early version that used QUIC and other crates. See [README.md](README.md) and [PROJECT_STATUS.md](PROJECT_STATUS.md).
+
 # 🎉 TRIỂN KHAI HOÀN THÀNH
 
 ## ✅ BUILD STATUS

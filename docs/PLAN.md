@@ -1,3 +1,5 @@
+> **Tài liệu cũ.** Kế hoạch này mô tả bản đầu, có QUIC và các crate đã gỡ. Kế hoạch hiện tại: [PRODUCTION_PLAN.md](PRODUCTION_PLAN.md).
+
 # Remote Desktop Platform - Kế Hoạch Phát Triển & Quản Lý Dự Án (Master Plan)
 
 > **Mục tiêu**: Xây dựng ứng dụng Remote Desktop đa nền tảng (macOS, Windows, Linux) tương tự AnyDesk / RustDesk bằng Rust + Tauri v2 + React.

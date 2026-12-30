@@ -14,7 +14,7 @@ use tracing::{debug, info, warn};
 use webrtc::data_channel::{DataChannel, DataChannelEvent, RTCDataChannelInit, RTCDataChannelState};
 use webrtc::peer_connection::{
     PeerConnection, PeerConnectionBuilder, PeerConnectionEventHandler, RTCConfigurationBuilder, RTCIceCandidateInit,
-    RTCIceServer, RTCPeerConnectionIceEvent, RTCPeerConnectionState, RTCSessionDescription,
+    RTCIceServer, RTCIceTransportPolicy, RTCPeerConnectionIceEvent, RTCPeerConnectionState, RTCSessionDescription,
 };
 
 use crate::fragment::{self, Assembler};
@@ -174,7 +174,12 @@ impl Connecting {
             opened: opened_tx,
         });
         let build = |addresses: Vec<&'static str>| {
-            let config = RTCConfigurationBuilder::new().with_ice_servers(rtc_ice_servers(ice_servers)).build();
+            let mut config = RTCConfigurationBuilder::new().with_ice_servers(rtc_ice_servers(ice_servers));
+            // For checking that the TURN server works
+            if std::env::var_os("RD_RELAY_ONLY").is_some() {
+                config = config.with_ice_transport_policy(RTCIceTransportPolicy::Relay);
+            }
+            let config = config.build();
             PeerConnectionBuilder::new()
                 .with_configuration(config)
                 .with_handler(handler.clone())
@@ -471,7 +476,6 @@ fn rtc_ice_servers(offered: &[IceServer]) -> Vec<RTCIceServer> {
         urls: s.urls.clone(),
         username: s.username.clone(),
         credential: s.credential.clone(),
-        ..Default::default()
     };
     offered.iter().map(convert).collect()
 }

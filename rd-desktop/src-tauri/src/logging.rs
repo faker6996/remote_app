@@ -15,7 +15,7 @@ const MAX_SIZE: u64 = 5 * 1024 * 1024;
 
 pub fn init(directory: &Path) {
     // The WebRTC crates report every lost packet and unreachable address
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info,webrtc=error"));
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info,webrtc=off,rtc=error"));
     let file = RotatingFile::open(directory.join("rd-desktop.log"), MAX_SIZE);
     let error = file.as_ref().err().map(ToString::to_string);
     let file = file.ok().map(|file| fmt::layer().with_ansi(false).with_writer(Mutex::new(file)));
