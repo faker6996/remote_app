@@ -17,13 +17,13 @@ use std::time::{Duration, Instant};
 
 use hmac::{Hmac, Mac};
 use opaque_ke::argon2::Argon2;
-use opaque_ke::rand::{rngs::OsRng, RngCore};
 use opaque_ke::{
     CipherSuite, ClientLogin, ClientLoginFinishParameters, ClientRegistration, ClientRegistrationFinishParameters,
     CredentialFinalization, CredentialRequest, CredentialResponse, ServerLogin, ServerLoginParameters,
     ServerRegistration, ServerSetup,
 };
 use rd_core::{ProtocolMessage, SessionPermissions, Transport, PROTOCOL_VERSION};
+use rand_core::{OsRng, RngCore};
 use sha2::{Digest, Sha256};
 use tracing::{info, warn};
 

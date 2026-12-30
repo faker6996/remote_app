@@ -2060,10 +2060,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ff2abc00be7fca6ebc474524697ae276ad847ad0a6b3faa4bcb027e9a4614ad0"
 dependencies = [
  "cfg-if",
- "js-sys",
  "libc",
  "wasi",
- "wasm-bindgen",
 ]
 
 [[package]]
@@ -3770,7 +3768,6 @@ dependencies = [
  "ed25519-dalek",
  "elliptic-curve",
  "generic-array",
- "getrandom 0.2.17",
  "hkdf 0.12.4",
  "hmac 0.12.1",
  "rand 0.8.8",
@@ -4321,6 +4318,9 @@ name = "rand_core"
 version = "0.6.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ec0be4795e2f6a28069bec0b5ff3e2ac9bafc99e6a9a7dc3547996c5c816922c"
+dependencies = [
+ "getrandom 0.2.17",
+]
 
 [[package]]
 name = "rand_core"
@@ -4378,6 +4378,7 @@ dependencies = [
  "keyring",
  "opaque-ke",
  "rand 0.10.5",
+ "rand_core 0.6.4",
  "rd-codec",
  "rd-core",
  "rd-platform",
