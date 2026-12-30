@@ -41,7 +41,7 @@ impl Channel {
     }
 }
 
-/// bincode identifies variants by position, so new ones go at the end.
+/// Postcard identifies variants by position, so new ones go at the end.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ProtocolMessage {
     /// First message in both directions. Its layout must never change.

@@ -31,8 +31,8 @@ windows = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 memmap2 = "0.9"
-x11rb = { version = "0.13", features = ["allow-unsafe-code", "xtest", "shm", "randr", "xfixes"] }
-ashpd = { version = "0.12", features = ["tokio", "tracing"] }
+x11rb = { version = "0.14", features = ["allow-unsafe-code", "xtest", "shm", "randr", "xfixes"] }
+ashpd = { version = "0.14", features = ["tokio", "tracing"] }
 pipewire = "0.10"
 
 [target.'cfg(target_os = "macos")'.dependencies]

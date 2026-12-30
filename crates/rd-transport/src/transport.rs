@@ -88,7 +88,7 @@ impl Outlets {
             Box::pin(async move {
                 let message = match received {
                     Ok(None) => return,
-                    Ok(Some(data)) => bincode::deserialize::<ProtocolMessage>(&data).ok(),
+                    Ok(Some(data)) => postcard::from_bytes::<ProtocolMessage>(&data).ok(),
                     Err(fragment::Malformed) => None,
                 };
                 match message {
@@ -507,7 +507,7 @@ impl WebRTCTransport {
     /// Not cancel safe: a long message cut off halfway breaks its channel, so only cancel this
     /// when the connection is given up as well.
     pub async fn send_msg(&self, message: &ProtocolMessage) -> Result<(), TransportError> {
-        let data = bincode::serialize(message).map_err(|e| TransportError::SendFailed(e.to_string()))?;
+        let data = postcard::to_stdvec(message).map_err(|e| TransportError::SendFailed(e.to_string()))?;
         let channel = message.channel();
         if data.len() > channel.max_message_size() {
             return Err(TransportError::SendFailed("message is too large".into()));
