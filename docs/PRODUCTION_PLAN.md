@@ -125,7 +125,7 @@ Thứ tự phụ thuộc: `0 → 1 → 2 → 3 → 4`. Giai đoạn 5, 6, 7 ch�
 - [ ] **4.5** Chạy capture và encode trên thread riêng, không chặn Tokio.
 - [ ] **4.6** Encoder phần cứng, tự lùi về phần mềm: Media Foundation (Windows), VideoToolbox (macOS), VA-API (Linux).
 - [ ] **4.7** Gửi khung hình lên giao diện bằng Tauri Channel dạng nhị phân, bỏ base64 trong JSON (base64 làm dữ liệu phình khoảng 33%).
-- [ ] **4.8** Khai báo codec theo SPS thực tế (đang cố định level 3.1, thấp hơn yêu cầu của 1080p); không có `VideoDecoder` hoặc giải mã lỗi thì tự chuyển JPEG, hiện nay sẽ là màn hình đen. **Nên làm sớm:** đã gặp trên Linux có card NVIDIA (thử trong Xvfb), GStreamer chọn `nvh264dec` và từ chối luồng; tắt nó đi thì giải mã được.
+- [x] **4.8** Codec khai báo theo SPS thực tế. Không có `VideoDecoder`, giải mã lỗi hoặc không ra hình thì tự chuyển JPEG và báo cho người dùng. Đã gặp trên Linux có card NVIDIA (thử trong Xvfb): GStreamer chọn `nvh264dec` và từ chối luồng. Việc còn lại: tìm cách để máy đó vẫn dùng được H.264.
 
 **RAM**
 - [ ] **4.9** Bể đệm cố định 3 khung, dùng lại thay vì cấp phát mỗi khung (một khung BGRA 1080p là 8,3 MB, 4K là 33 MB).
@@ -138,9 +138,9 @@ Thứ tự phụ thuộc: `0 → 1 → 2 → 3 → 4`. Giai đoạn 5, 6, 7 ch�
 
 ### Giai đoạn 5 — Hoàn thiện từng hệ điều hành
 
-- [ ] **5.1** Phím: gửi mã phím vật lý chuẩn W3C, host tự đổi sang mã của hệ điều hành. Đủ F1–F12, Delete, Home/End, PageUp/Down, numpad.
-- [ ] **5.2** Nhả toàn bộ phím/chuột đang giữ khi mất focus hoặc ngắt kết nối.
-- [ ] **5.3** Chuẩn hoá cuộn: đúng chiều, đúng đơn vị. Hiện ngược trên Windows, macOS, X11; Windows còn nhân 120.
+- [x] **5.1** Phím: viewer đổi mã vật lý W3C sang mã evdev, host đổi tiếp sang mã của hệ điều hành (`keymap.rs`). Đủ F1–F12, Delete, Home/End, PageUp/Down, numpad, phím bổ trợ bên phải. Đã thử thật trên X11; Windows và macOS mới biên dịch và kiểm tra bảng mã.
+- [x] **5.2** Nhả toàn bộ phím/chuột đang giữ khi mất focus hoặc ngắt kết nối; viewer im lặng 3 giây trong lúc giữ phím thì host cũng tự nhả.
+- [x] **5.3** Chuẩn hoá cuộn: dương là xuống/phải, 120 là một nấc; mỗi hệ điều hành tự đổi sang đơn vị của mình.
 - [ ] **5.4** Gửi con trỏ chuột riêng (X11 và GDI không chụp con trỏ), vẽ ngay ở viewer để thấy mượt.
 - [ ] **5.5** Thu âm hệ thống: WASAPI loopback, ScreenCaptureKit, PipeWire monitor. Nén Opus, phát bằng AudioWorklet có bộ đệm chống giật.
 - [ ] **5.6** Clipboard trên X11: nội dung nhận về bị mất ngay nếu máy không có trình quản lý clipboard, vì app nhả quyền sở hữu sau khi ghi. Phải giữ đối tượng `Clipboard` sống.

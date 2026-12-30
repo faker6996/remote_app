@@ -4,6 +4,7 @@ use rd_core::domain::{
     ports::InputInjector,
     error::InjectionError,
 };
+use super::{keymap, scroll::Steps};
 use tracing::{debug, info, warn};
 use crate::screen_capture::macos::{LAST_CAPTURE_WIDTH, LAST_CAPTURE_HEIGHT};
 
@@ -20,7 +21,11 @@ extern "C" {
 
 /// macOS input injection using CGEvent
 /// Note: CGEventSource is not Send, so we use spawn_blocking
-pub struct MacOSInputInjector;
+#[derive(Default)]
+pub struct MacOSInputInjector {
+    scroll_x: Steps<3>,
+    scroll_y: Steps<3>,
+}
 
 impl MacOSInputInjector {
     pub fn new() -> Result<Self, InjectionError> {
@@ -31,13 +36,25 @@ impl MacOSInputInjector {
         } else {
             info!("macOS: Accessibility permission is GRANTED");
         }
-        Ok(Self)
+        Ok(Self::default())
     }
 }
 
 #[async_trait]
 impl InputInjector for MacOSInputInjector {
     async fn inject(&mut self, event: InputEvent) -> Result<(), InjectionError> {
+        let event = match event {
+            // macOS counts up and left as positive. In pixels, one notch (120) is 40.
+            InputEvent::MouseScroll { delta_x, delta_y } => InputEvent::MouseScroll {
+                delta_x: -self.scroll_x.take(delta_x),
+                delta_y: -self.scroll_y.take(delta_y),
+            },
+            InputEvent::KeyPress { key, pressed } => match keymap::to_macos(key.0) {
+                Some(native) => InputEvent::KeyPress { key: KeyCode(native.into()), pressed },
+                None => return Ok(()),
+            },
+            other => other,
+        };
         // Run CGEvent code in blocking context since CGEventSource is not Send
         tokio::task::spawn_blocking(move || {
             inject_event_sync(event)
@@ -70,7 +87,8 @@ fn map_screen_coordinates(x: i32, y: i32) -> core_graphics::geometry::CGPoint {
     }
 }
 
-/// Synchronous event injection using CGEvent (runs on blocking thread)
+/// Synchronous event injection using CGEvent (runs on blocking thread).
+/// Keys and scroll distances are already in macOS units.
 fn inject_event_sync(event: InputEvent) -> Result<(), InjectionError> {
     use core_graphics::event::{CGEvent, CGEventTapLocation, CGMouseButton, CGEventType, ScrollEventUnit};
     use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
@@ -134,7 +152,7 @@ fn inject_event_sync(event: InputEvent) -> Result<(), InjectionError> {
             debug!("Inject mouse scroll: ({}, {})", delta_x, delta_y);
             let cg_event = CGEvent::new_scroll_event(
                 event_source,
-                ScrollEventUnit::LINE,
+                ScrollEventUnit::PIXEL,
                 2,
                 delta_y,
                 delta_x,

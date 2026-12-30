@@ -27,6 +27,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The host keeps its ID and waits for the next viewer after a session, a wrong password or a lost connection.
 - Connecting to an ID that is not online fails immediately, and every connection step has a time limit.
 - Ending a session now also stops its capture, clipboard and input tasks.
+- The remote screen no longer stays black when this computer cannot decode H.264: the session switches to JPEG and says so.
+- Keys reach Windows, Linux and macOS hosts as the same physical key, now including F1-F12, Delete, Insert, Home, End, Page Up/Down, the numpad and the right-hand modifiers.
+- Keys and mouse buttons no longer stay pressed on the host when the viewer loses focus, disconnects or crashes.
+- Scrolling goes in the right direction and by the right amount on every host.
+- Middle clicks are sent as middle clicks, drags continue outside the picture, and the screen edges can be reached (macOS hosts keep a small margin because of hot corners).
+- The remote picture is no longer cut off in smaller windows, and the FPS display counts frames instead of tiles.
 
 ### Planned
 

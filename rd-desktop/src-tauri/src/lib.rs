@@ -1,7 +1,9 @@
 mod auth;
 mod files;
+mod images;
+mod input;
 
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 use tauri::Emitter;
@@ -10,13 +12,15 @@ use tracing::{debug, error, info, warn};
 
 use rd_client::RemoteSession;
 use rd_codec::Encoder;
-use rd_core::domain::models::{CodecType, EncoderConfig, FrameFormat, InputEvent, KeyCode, MouseButton, SessionId};
+use rd_core::domain::models::{CodecType, EncoderConfig, FrameFormat, InputEvent, SessionId};
 use rd_core::domain::ports::ProtocolMessage;
 use rd_transport::quic::QuicClient;
 use rd_transport::webrtc::{ConnectError, HostListener, WebRTCTransport};
 
 use auth::{lock, HostAuth, PasswordVerifier, Throttle};
 use files::{FileTransfers, OutgoingEvent};
+use images::{ImageQueue, ScreenImage};
+use input::SessionInput;
 
 /// Connection mode for the app
 #[derive(Clone, PartialEq, Debug)]
@@ -24,13 +28,6 @@ enum ConnectionMode {
     None,
     Host,   // Sharing screen
     Viewer, // Viewing remote screen
-}
-
-#[derive(serde::Serialize, Clone, Debug)]
-pub struct FrameResponse {
-    pub width: u32,
-    pub height: u32,
-    pub jpeg_base64: String,
 }
 
 /// What the host lets the viewer do during one session. Enforced in this backend.
@@ -72,13 +69,14 @@ struct AppState {
     mode: ConnectionMode,
     peer_id: String,
     remote_peer_id: String,
-    latest_frame: Arc<Mutex<Option<FrameResponse>>>,
+    images: Arc<ImageQueue>,
     host_task: Option<tokio::task::JoinHandle<()>>,
     viewer_task: Option<tokio::task::JoinHandle<()>>,
     pending_auth_tx: Option<oneshot::Sender<Option<SessionPermissions>>>, // None = declined
     files: Arc<FileTransfers>,
     stream_quality: Arc<AtomicU8>,
-    video_codec: Arc<Mutex<CodecType>>,
+    /// Codec this device asks for as a viewer
+    video_codec: CodecType,
     unattended: Arc<StdMutex<Unattended>>,
     password_throttle: Arc<StdMutex<Throttle>>,
 }
@@ -91,13 +89,13 @@ impl AppState {
             mode: ConnectionMode::None,
             peer_id: String::new(),
             remote_peer_id: String::new(),
-            latest_frame: Arc::new(Mutex::new(None)),
+            images: Arc::default(),
             host_task: None,
             viewer_task: None,
             pending_auth_tx: None,
             files: Arc::new(FileTransfers::new(get_download_dir())),
             stream_quality: Arc::new(AtomicU8::new(70)),
-            video_codec: Arc::new(Mutex::new(CodecType::H264)),
+            video_codec: CodecType::H264,
             unattended: Arc::default(),
             password_throttle: Arc::default(),
         }
@@ -261,7 +259,7 @@ async fn start_host(
         if let Some(transport) = app_state.webrtc_transport.take() {
             let _ = transport.close().await;
         }
-        *app_state.latest_frame.lock().await = None;
+        app_state.images.clear();
         app_state.mode = ConnectionMode::Host;
         app_state.peer_id.clear();
         app_state.remote_peer_id.clear();
@@ -385,11 +383,11 @@ async fn run_host_session(
         let s = state_clone.lock().await;
         s.stream_quality.clone()
     };
-    let codec_ref = {
-        let s = state_clone.lock().await;
-        s.video_codec.clone()
-    };
+    // Codec the viewer selected, and whether it needs a picture it can start from
+    let codec_ref = Arc::new(Mutex::new(CodecType::H264));
     let codec_for_recv = codec_ref.clone();
+    let refresh = Arc::new(AtomicBool::new(false));
+    let refresh_for_recv = refresh.clone();
     
     let capture = match rd_platform::create_screen_capture() {
         Ok(c) => c,
@@ -421,6 +419,12 @@ async fn run_host_session(
         loop {
             ticker.tick().await;
             
+            if refresh.swap(false, Ordering::Relaxed) {
+                if let Some(h264_enc) = &mut h264_encoder {
+                    h264_enc.request_keyframe();
+                }
+                tile_mgr = rd_codec::TileManager::new(128);
+            }
             let active_codec = *codec_ref.lock().await;
 
             // Update encoder quality if user changed setting
@@ -488,8 +492,9 @@ async fn run_host_session(
                                     }
                                 }
                                 seq += 1;
-                                continue;
                             }
+                            // Empty means the encoder skipped this frame
+                            continue;
                         }
                         Err(e) => {
                             error!("H.264 encode error: {}", e);
@@ -651,18 +656,32 @@ async fn run_host_session(
     let app_handle_for_recv = app_handle_clone.clone();
     let clip_mgr_for_recv = clip_mgr_host.clone();
     let capture_for_select_recv = capture_for_select.clone();
-    let codec_for_recv_task = codec_for_recv.clone();
     let files_for_recv = files.clone();
     let mut receiver_task = AbortOnDrop(tokio::spawn(async move {
-        let injector = if permissions.input {
-            rd_platform::create_input_injector().ok()
-        } else {
-            None
-        };
+        let mut input = None;
+        if permissions.input {
+            match rd_platform::create_input_injector() {
+                Ok(injector) => input = Some(SessionInput::new(injector)),
+                Err(e) => error!("Remote input is unavailable: {}", e),
+            }
+        }
         
         info!("Host remote message receiver started");
         loop {
-            let msg = match transport_recv.recv_msg().await {
+            let received = match &mut input {
+                Some(input) if input.is_holding() => {
+                    match tokio::time::timeout(input::HOLD_TIMEOUT, transport_recv.recv_msg()).await {
+                        Ok(received) => received,
+                        Err(_) => {
+                            warn!("Viewer went silent while holding keys or buttons; releasing them");
+                            input.release_all().await;
+                            continue;
+                        }
+                    }
+                }
+                _ => transport_recv.recv_msg().await,
+            };
+            let msg = match received {
                 Ok(m) => m,
                 Err(e) => {
                     info!("Host input receiver stopped: {}", e);
@@ -683,14 +702,12 @@ async fn run_host_session(
                 }
                 ProtocolMessage::SelectCodec { codec } => {
                     info!("Remote viewer requested switch to video codec: {:?}", codec);
-                    let mut c = codec_for_recv_task.lock().await;
-                    *c = *codec;
+                    *codec_for_recv.lock().await = *codec;
+                    refresh_for_recv.store(true, Ordering::Relaxed);
                 }
                 ProtocolMessage::InputEvent { event, .. } => {
-                    if let Some(ref inj) = injector {
-                        if let Err(e) = inj.lock().await.inject(event.clone()).await {
-                            error!("Failed to inject input event: {}", e);
-                        }
+                    if let Some(input) = &mut input {
+                        input.inject(event.clone()).await;
                     }
                 }
                 _ => {
@@ -836,7 +853,7 @@ async fn connect_peer(
         if let Some(transport) = app_state.webrtc_transport.take() {
             let _ = transport.close().await;
         }
-        *app_state.latest_frame.lock().await = None;
+        app_state.images.clear();
         app_state.mode = ConnectionMode::Viewer;
         app_state.peer_id = local_peer_id.clone();
         app_state.remote_peer_id = remote_peer_id.clone();
@@ -860,20 +877,16 @@ async fn connect_peer(
     }
     info!("Session accepted by remote host {}", remote_peer_id);
     
-    // Synchronize viewer's preferred video codec with host
-    let preferred_codec = {
-        let app_state = state.lock().await;
-        let c = app_state.video_codec.lock().await;
-        *c
+    // Publish the transport first: the UI may react to the very first frame
+    let (preferred_codec, images) = {
+        let mut app_state = state.lock().await;
+        app_state.webrtc_transport = Some(transport.clone());
+        (app_state.video_codec, app_state.images.clone())
     };
     let _ = transport.send_msg(ProtocolMessage::SelectCodec { codec: preferred_codec }).await;
     
     // Spawn background receiver task to decode incoming frames and handle messages
     let transport_recv = transport.clone();
-    let latest_frame = {
-        let app_state = state.lock().await;
-        app_state.latest_frame.clone()
-    };
     let app_handle_clone = app_handle.clone();
     
     // Viewer local clipboard monitor & sync task
@@ -891,6 +904,17 @@ async fn connect_peer(
     }));
     
     let clip_mgr_for_viewer = clip_mgr_viewer.clone();
+    let app_handle_for_frames = app_handle.clone();
+    let show_frame = move |sequence: u64, data: &[u8], width: u32, height: u32, format: FrameFormat| {
+        use base64::prelude::*;
+        let encoded = BASE64_STANDARD.encode(data);
+        if format == FrameFormat::H264 {
+            let _ = app_handle_for_frames.emit("h264_frame", encoded);
+        } else {
+            images.push(ScreenImage { sequence, x: 0, y: 0, width, height, full: true, jpeg_base64: encoded });
+        }
+    };
+    let images_for_tiles = state.lock().await.images.clone();
     let mut viewer_frame_task = AbortOnDrop(tokio::spawn(async move {
         info!("Viewer frame receiver task started");
         
@@ -916,30 +940,10 @@ async fn connect_peer(
             };
             
             match msg {
-                ProtocolMessage::ScreenFrame { data, width, height, format, sequence, timestamp } => {
+                ProtocolMessage::ScreenFrame { sequence, data, width, height, format, .. } => {
                     // Reset any pending chunked frame on complete frame arrival
                     pending_frame = None;
-                    if format == FrameFormat::H264 {
-                        use base64::prelude::*;
-                        let h264_b64 = BASE64_STANDARD.encode(&data);
-                        let _ = app_handle_clone.emit("h264_frame", serde_json::json!({
-                            "sequence": sequence,
-                            "timestamp": timestamp,
-                            "width": width,
-                            "height": height,
-                            "data_base64": h264_b64,
-                        }));
-                    } else {
-                        use base64::prelude::*;
-                        let jpeg_b64 = BASE64_STANDARD.encode(&data);
-                        
-                        let mut slot = latest_frame.lock().await;
-                        *slot = Some(FrameResponse {
-                            width,
-                            height,
-                            jpeg_base64: jpeg_b64,
-                        });
-                    }
+                    show_frame(sequence, &data, width, height, format);
                 }
                 ProtocolMessage::FrameChunk {
                     sequence,
@@ -998,46 +1002,16 @@ async fn connect_peer(
                                     full_data.extend_from_slice(bytes);
                                 }
                             }
-                            let w = pf.width;
-                            let h = pf.height;
-                            let is_h264 = pf.format == FrameFormat::H264;
-                            let seq = pf.sequence;
+                            let (sequence, w, h, format) = (pf.sequence, pf.width, pf.height, pf.format);
                             pending_frame = None; // Reset for next frame
-                            
-                            if is_h264 {
-                                use base64::prelude::*;
-                                let h264_b64 = BASE64_STANDARD.encode(&full_data);
-                                let _ = app_handle_clone.emit("h264_frame", serde_json::json!({
-                                    "sequence": seq,
-                                    "timestamp": 0,
-                                    "width": w,
-                                    "height": h,
-                                    "data_base64": h264_b64,
-                                }));
-                            } else {
-                                use base64::prelude::*;
-                                let jpeg_b64 = BASE64_STANDARD.encode(&full_data);
-                                
-                                let mut slot = latest_frame.lock().await;
-                                *slot = Some(FrameResponse {
-                                    width: w,
-                                    height: h,
-                                    jpeg_base64: jpeg_b64,
-                                });
-                            }
+                            show_frame(sequence, &full_data, w, h, format);
                         }
                     }
                 }
-                ProtocolMessage::ScreenTile { x, y, width, height, data, .. } => {
+                ProtocolMessage::ScreenTile { sequence, x, y, width, height, data, .. } => {
                     use base64::prelude::*;
-                    let jpeg_b64 = BASE64_STANDARD.encode(&data);
-                    let _ = app_handle_clone.emit("screen_tile", serde_json::json!({
-                        "x": x,
-                        "y": y,
-                        "width": width,
-                        "height": height,
-                        "jpeg_base64": jpeg_b64,
-                    }));
+                    let jpeg_base64 = BASE64_STANDARD.encode(&data);
+                    images_for_tiles.push(ScreenImage { sequence, x, y, width, height, full: false, jpeg_base64 });
                 }
                 ProtocolMessage::DisplayListResponse { displays } => {
                     info!("Received display list from host: {} displays", displays.len());
@@ -1080,11 +1054,7 @@ async fn connect_peer(
         let _ = (&mut viewer_frame_task.0).await;
     });
     
-    {
-        let mut app_state = state.lock().await;
-        app_state.webrtc_transport = Some(transport);
-        app_state.viewer_task = Some(handle);
-    }
+    state.lock().await.viewer_task = Some(handle);
     
     Ok(format!("Connected to peer {}", remote_peer_id))
 }
@@ -1211,24 +1181,21 @@ async fn stop_connection(
     info!("stop_connection called");
     
     // 1. Extract resources and release app_state lock IMMEDIATELY (no async inside lock!)
-    let (host_task, viewer_task, transport, latest_frame) = {
+    let (host_task, viewer_task, transport) = {
         let mut app_state = state.lock().await;
         let ht = app_state.host_task.take();
         let vt = app_state.viewer_task.take();
         let tr = app_state.webrtc_transport.take();
-        let lf = app_state.latest_frame.clone();
+        app_state.images.clear();
         app_state.session = None;
         app_state.mode = ConnectionMode::None;
         app_state.remote_peer_id.clear();
         app_state.pending_auth_tx = None;
         app_state.reset_files().await;
-        (ht, vt, tr, lf)
+        (ht, vt, tr)
     };
     
-    // 2. Clear latest frame
-    *latest_frame.lock().await = None;
-    
-    // 3. Abort background worker tasks
+    // 2. Abort background worker tasks
     if let Some(h) = host_task {
         h.abort();
     }
@@ -1236,7 +1203,7 @@ async fn stop_connection(
         h.abort();
     }
     
-    // 4. Send SessionEnd message and close transport asynchronously in background
+    // 3. Send SessionEnd message and close transport asynchronously in background
     // with a strict 800ms timeout so it NEVER blocks the caller!
     if let Some(tr) = transport {
         tokio::spawn(async move {
@@ -1248,137 +1215,29 @@ async fn stop_connection(
         });
     }
     
-    // 5. Emit peer_disconnected event locally so UI updates instantly
+    // 4. Emit peer_disconnected event locally so UI updates instantly
     let _ = app_handle.emit("peer_disconnected", ());
     
     Ok("Disconnected".to_string())
 }
 
-/// Get the latest screen frame for UI canvas rendering
+/// JPEG images to draw, in order. Waits a moment if there are none yet, so the UI can ask in a loop.
 #[tauri::command]
-async fn get_frame(state: tauri::State<'_, Arc<Mutex<AppState>>>) -> Result<Option<FrameResponse>, String> {
-    let app_state = state.lock().await;
-    
-    // 1. WebRTC P2P session
-    {
-        let frame = app_state.latest_frame.lock().await.take();
-        if frame.is_some() {
-            return Ok(frame);
-        }
-    }
-    
-    // 2. Legacy QUIC session fallback
-    if let Some(session) = &app_state.session {
-        let mut session = session.lock().await;
-        if let Some(frame) = session.receive_frame().await {
-            use base64::prelude::*;
-            let jpeg_b64 = BASE64_STANDARD.encode(&frame.data);
-            return Ok(Some(FrameResponse {
-                width: frame.width,
-                height: frame.height,
-                jpeg_base64: jpeg_b64,
-            }));
-        }
-    }
-    
-    Ok(None)
+async fn next_images(state: tauri::State<'_, Arc<Mutex<AppState>>>) -> Result<Vec<ScreenImage>, String> {
+    let images = state.lock().await.images.clone();
+    Ok(images.take(Duration::from_secs(1)).await)
 }
 
-/// Forward mouse input event to remote host
+/// Forward a mouse or keyboard event to the remote host
 #[tauri::command]
-async fn send_input(
-    event_type: String,
-    x: i32,
-    y: i32,
-    state: tauri::State<'_, Arc<Mutex<AppState>>>,
-) -> Result<(), String> {
-    let app_state = state.lock().await;
-    
-    let event = match event_type.as_str() {
-        "mouse_move" => InputEvent::MouseMove { x, y },
-        "mouse_down" => InputEvent::MouseButton {
-            button: MouseButton::Left,
-            pressed: true,
-        },
-        "mouse_up" => InputEvent::MouseButton {
-            button: MouseButton::Left,
-            pressed: false,
-        },
-        "right_mouse_down" => InputEvent::MouseButton {
-            button: MouseButton::Right,
-            pressed: true,
-        },
-        "right_mouse_up" => InputEvent::MouseButton {
-            button: MouseButton::Right,
-            pressed: false,
-        },
-        "mouse_scroll" => InputEvent::MouseScroll {
-            delta_x: x,
-            delta_y: y,
-        },
-        _ => return Err(format!("Unknown event type: {}", event_type)),
-    };
-    
-    // Send over WebRTC DataChannel if active
-    if let Some(transport) = &app_state.webrtc_transport {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as u64;
-
-        // When mouse button is clicked, first position cursor at exact (x, y) coordinates
-        if event_type == "mouse_down" || event_type == "right_mouse_down" {
-            let _ = transport.send_msg(ProtocolMessage::InputEvent {
-                timestamp: now,
-                event: InputEvent::MouseMove { x, y },
-            }).await;
-        }
-
-        let msg = ProtocolMessage::InputEvent {
-            timestamp: now,
-            event: event.clone(),
-        };
-        if let Err(e) = transport.send_msg(msg).await {
-            error!("Failed to send mouse input over WebRTC: {}", e);
-        }
-    }
-    
-    // Legacy QUIC session fallback
-    if let Some(session) = &app_state.session {
-        let mut session = session.lock().await;
-        session.send_input(event).await.map_err(|e| e.to_string())?;
-    }
-    
-    Ok(())
-}
-
-/// Forward keyboard key press/release event to remote host
-#[tauri::command]
-async fn send_key(
-    key_code: u32,
-    pressed: bool,
-    state: tauri::State<'_, Arc<Mutex<AppState>>>,
-) -> Result<(), String> {
-    let app_state = state.lock().await;
-    
-    if let Some(transport) = &app_state.webrtc_transport {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as u64;
-        let msg = ProtocolMessage::InputEvent {
-            timestamp: now,
-            event: InputEvent::KeyPress {
-                key: KeyCode(key_code),
-                pressed,
-            },
-        };
-        if let Err(e) = transport.send_msg(msg).await {
-            error!("Failed to send key input over WebRTC: {}", e);
-        }
-    }
-    
-    Ok(())
+async fn send_input(event: InputEvent, state: tauri::State<'_, Arc<Mutex<AppState>>>) -> Result<(), String> {
+    // Sending can wait for a slow link, so do not hold the app state meanwhile
+    let transport = state.lock().await.webrtc_transport.clone().ok_or("No active connection")?;
+    let timestamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+    transport.send_msg(ProtocolMessage::InputEvent { timestamp, event }).await.map_err(|e| e.to_string())
 }
 
 /// Select target display for remote host screen capture (multi-monitor)
@@ -1396,26 +1255,24 @@ async fn select_display(
     Ok(())
 }
 
-/// Adjust video codec dynamically ("jpeg" or "h264")
+/// Adjust video codec dynamically ("jpeg" or "h264"). The host answers with a full picture,
+/// so asking for the current codec again restarts a broken stream.
 #[tauri::command]
 async fn set_video_codec(
     codec: String,
     state: tauri::State<'_, Arc<Mutex<AppState>>>,
 ) -> Result<String, String> {
-    let app_state = state.lock().await;
     let selected_codec = match codec.to_lowercase().as_str() {
         "h264" => CodecType::H264,
         _ => CodecType::Jpeg,
     };
-    
-    {
-        let mut codec_lock = app_state.video_codec.lock().await;
-        *codec_lock = selected_codec;
-    }
-
-    if let Some(transport) = &app_state.webrtc_transport {
-        let msg = ProtocolMessage::SelectCodec { codec: selected_codec };
-        let _ = transport.send_msg(msg).await;
+    let transport = {
+        let mut app_state = state.lock().await;
+        app_state.video_codec = selected_codec;
+        app_state.webrtc_transport.clone()
+    };
+    if let Some(transport) = transport {
+        let _ = transport.send_msg(ProtocolMessage::SelectCodec { codec: selected_codec }).await;
         info!("Sent SelectCodec {:?} to peer", selected_codec);
     }
     
@@ -1517,16 +1374,15 @@ pub fn run() {
             get_unattended_status,
             select_display,
             set_video_codec,
-            send_key,
+            next_images,
+            send_input,
             send_file,
             respond_file_transfer,
             check_permissions,
             open_accessibility_settings,
             // Legacy QUIC commands
             connect_agent,
-            disconnect,
-            get_frame,
-            send_input
+            disconnect
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

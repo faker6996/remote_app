@@ -6,6 +6,7 @@ use rd_core::domain::{
     models::{InputEvent, MouseButton},
     ports::InputInjector,
 };
+use super::scroll;
 use tokio::sync::mpsc;
 use tracing::{error, info, warn};
 
@@ -21,70 +22,6 @@ fn to_evdev_button(btn: MouseButton) -> i32 {
         MouseButton::Middle => 0x112, // BTN_MIDDLE (274)
         MouseButton::X1 => 0x113,     // BTN_SIDE (275)
         MouseButton::X2 => 0x114,     // BTN_EXTRA (276)
-    }
-}
-
-fn to_evdev_keycode(key: u32) -> u32 {
-    match key {
-        // Numbers 0-9
-        18 => 2,  // 1
-        19 => 3,  // 2
-        20 => 4,  // 3
-        21 => 5,  // 4
-        23 => 6,  // 5
-        22 => 7,  // 6
-        26 => 8,  // 7
-        28 => 9,  // 8
-        25 => 10, // 9
-        29 => 11, // 0
-        // Letters A-Z
-        0 => 30,  // A
-        11 => 48, // B
-        8 => 46,  // C
-        2 => 32,  // D
-        14 => 18, // E
-        3 => 33,  // F
-        5 => 34,  // G
-        4 => 35,  // H
-        34 => 23, // I
-        38 => 36, // J
-        40 => 37, // K
-        37 => 38, // L
-        46 => 50, // M
-        45 => 49, // N
-        31 => 24, // O
-        35 => 25, // P
-        12 => 16, // Q
-        15 => 19, // R
-        1 => 31,  // S
-        17 => 20, // T
-        32 => 22, // U
-        9 => 47,  // V
-        13 => 17, // W
-        7 => 45,  // X
-        16 => 21, // Y
-        6 => 44,  // Z
-        // Common editing and control keys
-        36 => 28,  // Enter
-        48 => 15,  // Tab
-        49 => 57,  // Space
-        51 => 14,  // Backspace
-        53 => 1,   // Escape
-        56 | 60 => 42, // Shift
-        59 | 62 => 29, // Ctrl
-        58 | 61 => 56, // Alt
-        55 => 125, // Meta / Super
-        123 => 105, // Arrow Left
-        124 => 106, // Arrow Right
-        125 => 108, // Arrow Down
-        126 => 103, // Arrow Up
-        other => {
-            if (1..=255).contains(&other) {
-                other
-            } else {
-                30
-            }
-        }
     }
 }
 
@@ -161,12 +98,15 @@ impl WaylandInputInjector {
                         let _ = proxy.notify_pointer_button(&session, btn_code, state).await;
                     }
                     InputEvent::MouseScroll { delta_x, delta_y } => {
-                        let dx = delta_x as f64;
-                        let dy = delta_y as f64;
+                        // The portal counts in pixels; toolkits use about 15 per wheel notch
+                        const PIXELS_PER_UNIT: f64 = 15.0 / 120.0;
+                        let dx = scroll::clamp(delta_x) as f64 * PIXELS_PER_UNIT;
+                        let dy = scroll::clamp(delta_y) as f64 * PIXELS_PER_UNIT;
                         let _ = proxy.notify_pointer_axis(&session, dx, dy, false).await;
                     }
                     InputEvent::KeyPress { key, pressed } => {
-                        let code = to_evdev_keycode(key.0) as i32;
+                        // The portal takes evdev codes, as sent by the viewer
+                        let Ok(code) = i32::try_from(key.0) else { continue };
                         let state = if pressed {
                             KeyState::Pressed
                         } else {

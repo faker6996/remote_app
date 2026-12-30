@@ -45,6 +45,11 @@ impl H264Encoder {
     pub fn set_gop_size(&mut self, gop: u64) {
         self.gop_size = gop.max(1);
     }
+
+    /// Make the next frame a keyframe, so a decoder can start from it
+    pub fn request_keyframe(&mut self) {
+        self.frame_count = 0;
+    }
 }
 
 #[async_trait]
@@ -179,5 +184,25 @@ mod tests {
         assert_eq!(decoded_frame.width, width);
         assert_eq!(decoded_frame.height, height);
         assert_eq!(decoded_frame.data.len(), (width * height * 4) as usize);
+    }
+
+    #[tokio::test]
+    async fn requested_keyframe_starts_with_parameter_sets() {
+        let frame = ScreenFrame {
+            sequence: 1,
+            timestamp: 0,
+            data: vec![90; 64 * 64 * 4],
+            width: 64,
+            height: 64,
+            format: FrameFormat::Bgra,
+        };
+        // The viewer reads the codec level from the SPS (NAL type 7)
+        let starts_with_sps = |data: &[u8]| data.starts_with(&[0, 0, 0, 1]) && data[4] & 0x1F == 7;
+
+        let mut encoder = H264Encoder::with_bitrate(2000).unwrap();
+        assert!(starts_with_sps(&encoder.encode(&frame).await.unwrap()));
+        assert!(!starts_with_sps(&encoder.encode(&frame).await.unwrap()));
+        encoder.request_keyframe();
+        assert!(starts_with_sps(&encoder.encode(&frame).await.unwrap()));
     }
 }

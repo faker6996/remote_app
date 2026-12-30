@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useCallback } from "react";
+import { useState, useRef, useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
@@ -24,6 +24,8 @@ import {
   IconBolt,
   IconPhoto,
 } from "@tabler/icons-react";
+import { attachRemoteInput } from "./remoteInput";
+import { VideoView } from "./videoView";
 
 interface ConnectionState {
   connected: boolean;
@@ -80,77 +82,6 @@ interface DisplayInfo {
   is_primary: boolean;
 }
 
-// W3C KeyboardEvent.code to macOS CGKeyCode mapping
-const getMacKeyCode = (code: string): number | null => {
-  switch (code) {
-    case "KeyA": return 0;
-    case "KeyS": return 1;
-    case "KeyD": return 2;
-    case "KeyF": return 3;
-    case "KeyH": return 4;
-    case "KeyG": return 5;
-    case "KeyZ": return 6;
-    case "KeyX": return 7;
-    case "KeyC": return 8;
-    case "KeyV": return 9;
-    case "KeyB": return 11;
-    case "KeyQ": return 12;
-    case "KeyW": return 13;
-    case "KeyE": return 14;
-    case "KeyR": return 15;
-    case "KeyY": return 16;
-    case "KeyT": return 17;
-    case "Digit1": return 18;
-    case "Digit2": return 19;
-    case "Digit3": return 20;
-    case "Digit4": return 21;
-    case "Digit6": return 22;
-    case "Digit5": return 23;
-    case "Equal": return 24;
-    case "Digit9": return 25;
-    case "Digit7": return 26;
-    case "Minus": return 27;
-    case "Digit8": return 28;
-    case "Digit0": return 29;
-    case "BracketRight": return 30;
-    case "KeyO": return 31;
-    case "KeyU": return 32;
-    case "BracketLeft": return 33;
-    case "KeyI": return 34;
-    case "KeyP": return 35;
-    case "Enter": return 36;
-    case "KeyL": return 37;
-    case "KeyJ": return 38;
-    case "Quote": return 39;
-    case "KeyK": return 40;
-    case "Semicolon": return 41;
-    case "Backslash": return 42;
-    case "Comma": return 43;
-    case "Slash": return 44;
-    case "KeyN": return 45;
-    case "KeyM": return 46;
-    case "Period": return 47;
-    case "Tab": return 48;
-    case "Space": return 49;
-    case "Backquote": return 50;
-    case "Backspace": return 51;
-    case "Escape": return 53;
-    case "MetaLeft": case "MetaRight": return 55;
-    case "ShiftLeft": return 56;
-    case "CapsLock": return 57;
-    case "AltLeft": return 58;
-    case "ControlLeft": return 59;
-    case "ShiftRight": return 60;
-    case "AltRight": return 61;
-    case "ControlRight": return 62;
-    case "ArrowLeft": return 123;
-    case "ArrowRight": return 124;
-    case "ArrowDown": return 125;
-    case "ArrowUp": return 126;
-    default: return null;
-  }
-};
-
 function App() {
   const [connState, setConnState] = useState<ConnectionState>({
     connected: false,
@@ -160,6 +91,8 @@ function App() {
   });
 
   const [mode, setMode] = useState<ConnectionMode>("viewer");
+  // True while this device shows a remote screen, as opposed to being viewed
+  const [viewing, setViewing] = useState<boolean>(false);
   const [myPeerId, setMyPeerId] = useState<string>("");
   const [remotePeerId, setRemotePeerId] = useState<string>("");
   const [copied, setCopied] = useState<boolean>(false);
@@ -170,9 +103,8 @@ function App() {
   const videoCodecRef = useRef<"jpeg" | "h264">("h264");
   videoCodecRef.current = videoCodec;
 
-  // WebCodecs H.264 VideoDecoder state
-  const decoderRef = useRef<any>(null);
-  const hasKeyframeRef = useRef<boolean>(false);
+  const videoViewRef = useRef<VideoView | null>(null);
+  const [videoNotice, setVideoNotice] = useState<string | null>(null);
 
   // Unattended Access states
   const [hostPassword, setHostPassword] = useState<string>("");
@@ -214,7 +146,8 @@ function App() {
 
   // Control mode: "same_pc" (Click-Only & Drag to prevent cursor feedback loop) vs "remote_full" (Full remote)
   const [controlMode, setControlMode] = useState<"same_pc" | "remote_full">("same_pc");
-  const isMouseDownRef = useRef<boolean>(false);
+  const controlModeRef = useRef(controlMode);
+  controlModeRef.current = controlMode;
 
   // System permissions state (macOS Screen Recording & Accessibility)
   const [sysPermissions, setSysPermissions] = useState<{ screen_recording: boolean; accessibility: boolean }>({
@@ -228,55 +161,51 @@ function App() {
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
-  const animationFrameRef = useRef<number>(0);
-  const isRenderingRef = useRef(false);
-  const frameCountRef = useRef<number>(0);
-  const lastFpsTimeRef = useRef<number>(performance.now());
 
-  // WebCodecs VideoDecoder initialization for hardware H.264 decoding
-  const initVideoDecoder = useCallback(() => {
-    if (typeof window === "undefined" || !("VideoDecoder" in window)) {
-      console.warn("WebCodecs VideoDecoder not supported in this environment");
-      return null;
-    }
-
-    try {
-      const decoder = new (window as any).VideoDecoder({
-        output: (videoFrame: any) => {
-          if (canvasRef.current) {
-            const canvas = canvasRef.current;
-            const ctx = canvas.getContext("2d", { alpha: false });
-            if (ctx) {
-              const width = videoFrame.displayWidth || videoFrame.codedWidth;
-              const height = videoFrame.displayHeight || videoFrame.codedHeight;
-              if (canvas.width !== width || canvas.height !== height) {
-                canvas.width = width;
-                canvas.height = height;
-              }
-              ctx.drawImage(videoFrame, 0, 0);
-              frameCountRef.current += 1;
-            }
-          }
-          videoFrame.close();
-        },
-        error: (err: any) => {
-          console.error("H.264 VideoDecoder error:", err);
-          hasKeyframeRef.current = false;
-        },
-      });
-
-      decoder.configure({
-        codec: "avc1.42E01F", // H.264 Baseline Profile Level 3.1
-        optimizeForLatency: true,
-        hardwareAcceleration: "prefer-hardware",
-      });
-
-      return decoder;
-    } catch (e) {
-      console.error("Failed to initialize VideoDecoder:", e);
-      return null;
-    }
+  // The remote screen. Lives as long as the canvas, because video can arrive before "connect_peer" returns.
+  useEffect(() => {
+    if (!canvasRef.current) return;
+    const view = new VideoView(canvasRef.current, (reason) => {
+      console.warn("Falling back to JPEG:", reason);
+      setVideoCodec("jpeg");
+      setVideoNotice("This computer could not decode H.264 video, so the session switched to JPEG.");
+      invoke("set_video_codec", { codec: "jpeg" }).catch((err) => console.error("Failed to switch video codec:", err));
+    });
+    videoViewRef.current = view;
+    const unlisten = listen<string>("h264_frame", (event) => {
+      if (videoCodecRef.current === "h264") view.pushH264(event.payload);
+    });
+    return () => {
+      unlisten.then((stop) => stop());
+      view.reset();
+      videoViewRef.current = null;
+    };
   }, []);
+
+  // Show the remote screen and control it
+  useEffect(() => {
+    const view = videoViewRef.current;
+    const canvas = canvasRef.current;
+    if (!viewing || !view || !canvas) return;
+    const images = new AbortController();
+    view.runImages(images.signal);
+    view.frames = 0;
+    const fpsTimer = setInterval(() => {
+      setFps(view.frames);
+      view.frames = 0;
+    }, 1000);
+    // In "same_pc" test mode the remote cursor is the local one, so hovering would make it jump
+    const detachInput = attachRemoteInput(canvas, () => controlModeRef.current === "remote_full");
+    return () => {
+      images.abort();
+      clearInterval(fpsTimer);
+      setFps(0);
+      detachInput();
+      // Setting the size also clears it: do not leave the remote screen visible
+      canvas.width = 300;
+      canvas.height = 150;
+    };
+  }, [viewing]);
 
   // Listen to Tauri backend events
   useEffect(() => {
@@ -290,8 +219,6 @@ function App() {
     let unlistenFileComplete: (() => void) | undefined;
     let unlistenFileRequest: (() => void) | undefined;
     let unlistenFileFailed: (() => void) | undefined;
-    let unlistenTile: (() => void) | undefined;
-    let unlistenH264: (() => void) | undefined;
     let unlistenDisplayList: (() => void) | undefined;
 
     const setupListeners = async () => {
@@ -303,7 +230,6 @@ function App() {
 
       unlistenConnected = await listen<{ remote_peer_id: string }>("peer_connected", (event) => {
         setIncomingRequest(null);
-        hasKeyframeRef.current = false;
         setConnState((prev) => ({
           ...prev,
           connected: true,
@@ -316,13 +242,8 @@ function App() {
         setFileOffers([]);
         setTransferProgress(null);
         setDisplays([]);
-        hasKeyframeRef.current = false;
-        if (decoderRef.current && decoderRef.current.state !== "closed") {
-          try {
-            decoderRef.current.close();
-          } catch (e) {}
-          decoderRef.current = null;
-        }
+        setViewing(false);
+        videoViewRef.current?.reset();
         setConnState((prev) => ({
           ...prev,
           connected: false,
@@ -424,93 +345,6 @@ function App() {
         setTimeout(() => setTransferCompleteMsg(null), 6000);
       });
 
-      // Screen tile (dirty rectangle partial update)
-      unlistenTile = await listen<{
-        x: number;
-        y: number;
-        width: number;
-        height: number;
-        jpeg_base64: string;
-      }>("screen_tile", (event) => {
-        if (!canvasRef.current) return;
-        const { x, y, width, height, jpeg_base64 } = event.payload;
-        const canvas = canvasRef.current;
-        const ctx = canvas.getContext("2d", { alpha: false });
-        if (!ctx) return;
-        const img = new Image();
-        img.onload = () => {
-          ctx.drawImage(img, x, y, width, height);
-        };
-        img.src = `data:image/jpeg;base64,${jpeg_base64}`;
-        frameCountRef.current += 1;
-      });
-
-      // H.264 hardware-decoded video stream (WebCodecs)
-      unlistenH264 = await listen<{
-        sequence?: number;
-        timestamp?: number;
-        width: number;
-        height: number;
-        data_base64?: string;
-        nal_base64?: string;
-      }>("h264_frame", (event) => {
-        if (videoCodecRef.current !== "h264") return;
-        const b64 = event.payload.data_base64 || event.payload.nal_base64;
-        if (!b64) return;
-
-        try {
-          if (!decoderRef.current || decoderRef.current.state === "closed") {
-            decoderRef.current = initVideoDecoder();
-            hasKeyframeRef.current = false;
-          }
-          const decoder = decoderRef.current;
-          if (!decoder || decoder.state !== "configured") return;
-
-          const binaryStr = atob(b64);
-          const len = binaryStr.length;
-          const bytes = new Uint8Array(len);
-          for (let i = 0; i < len; i++) {
-            bytes[i] = binaryStr.charCodeAt(i);
-          }
-
-          // Check if NAL unit is IDR (keyframe type 5) or SPS (type 7)
-          let isKey = false;
-          for (let i = 0; i < bytes.length - 4; i++) {
-            if (bytes[i] === 0 && bytes[i + 1] === 0 && bytes[i + 2] === 1) {
-              const nalType = bytes[i + 3] & 0x1f;
-              if (nalType === 5 || nalType === 7) {
-                isKey = true;
-                break;
-              }
-            } else if (bytes[i] === 0 && bytes[i + 1] === 0 && bytes[i + 2] === 0 && bytes[i + 3] === 1) {
-              const nalType = bytes[i + 4] & 0x1f;
-              if (nalType === 5 || nalType === 7) {
-                isKey = true;
-                break;
-              }
-            }
-          }
-
-          if (!hasKeyframeRef.current) {
-            if (!isKey) {
-              // Wait until initial keyframe is received
-              return;
-            }
-            hasKeyframeRef.current = true;
-          }
-
-          const chunk = new (window as any).EncodedVideoChunk({
-            type: isKey ? "key" : "delta",
-            timestamp: performance.now() * 1000,
-            data: bytes,
-          });
-
-          decoder.decode(chunk);
-        } catch (err) {
-          console.error("H.264 decode error:", err);
-        }
-      });
-
       // Multi-monitor display list from remote host
       unlistenDisplayList = await listen<DisplayInfo[]>("display_list", (event) => {
         if (event.payload && event.payload.length > 0) {
@@ -536,11 +370,9 @@ function App() {
       if (unlistenFileComplete) unlistenFileComplete();
       if (unlistenFileRequest) unlistenFileRequest();
       if (unlistenFileFailed) unlistenFileFailed();
-      if (unlistenTile) unlistenTile();
-      if (unlistenH264) unlistenH264();
       if (unlistenDisplayList) unlistenDisplayList();
     };
-  }, [isAudioMuted, initVideoDecoder]);
+  }, [isAudioMuted]);
 
   // Start hosting on launch. The listeners go first so their events cannot be missed.
   useEffect(() => {
@@ -604,6 +436,13 @@ function App() {
     return () => clearTimeout(timer);
   }, [fileError]);
 
+  // Hide the video notice after a while
+  useEffect(() => {
+    if (!videoNotice) return;
+    const timer = setTimeout(() => setVideoNotice(null), 8000);
+    return () => clearTimeout(timer);
+  }, [videoNotice]);
+
   const handleRespondFile = async (offer: FileOffer, accepted: boolean) => {
     setFileOffers((prev) => prev.filter((o) => o.transfer_id !== offer.transfer_id));
     try {
@@ -635,72 +474,6 @@ function App() {
     reader.readAsArrayBuffer(file);
     e.target.value = "";
   };
-
-  // Frame rendering loop with hardware-accelerated JPEG base64 decoding
-  const renderFrame = useCallback(async () => {
-    if (!connState.connected || !canvasRef.current) {
-      return;
-    }
-
-    try {
-      if (videoCodecRef.current === "jpeg") {
-        const frame = await invoke<{ width: number; height: number; jpeg_base64: string } | null>("get_frame");
-
-        if (frame && canvasRef.current && frame.jpeg_base64) {
-          const canvas = canvasRef.current;
-          const ctx = canvas.getContext("2d", { alpha: false });
-          if (ctx) {
-            const { width, height, jpeg_base64 } = frame;
-
-            // Resize canvas if frame dimensions changed
-            if (canvas.width !== width || canvas.height !== height) {
-              canvas.width = width;
-              canvas.height = height;
-            }
-
-            const img = new Image();
-            img.onload = () => {
-              ctx.drawImage(img, 0, 0);
-            };
-            img.src = `data:image/jpeg;base64,${jpeg_base64}`;
-
-            // Update FPS counter on real received frame
-            frameCountRef.current += 1;
-          }
-        }
-      }
-
-      // Refresh FPS counter once per second
-      const now = performance.now();
-      if (now - lastFpsTimeRef.current >= 1000) {
-        setFps(Math.round((frameCountRef.current * 1000) / (now - lastFpsTimeRef.current)));
-        frameCountRef.current = 0;
-        lastFpsTimeRef.current = now;
-      }
-    } catch (error) {
-      console.error("Frame render error:", error);
-    }
-
-    // Continue loop
-    if (connState.connected) {
-      animationFrameRef.current = requestAnimationFrame(renderFrame);
-    }
-  }, [connState.connected]);
-
-  // Start / stop render loop
-  useEffect(() => {
-    if (connState.connected && !isRenderingRef.current) {
-      isRenderingRef.current = true;
-      animationFrameRef.current = requestAnimationFrame(renderFrame);
-    }
-
-    return () => {
-      isRenderingRef.current = false;
-      if (animationFrameRef.current) {
-        cancelAnimationFrame(animationFrameRef.current);
-      }
-    };
-  }, [connState.connected, renderFrame]);
 
   // Start hosting (Share Screen)
   const handleStartHost = async () => {
@@ -736,6 +509,7 @@ function App() {
         connected: true,
         status: result,
       }));
+      setViewing(true);
     } catch (error) {
       setConnState((prev) => ({
         ...prev,
@@ -814,26 +588,8 @@ function App() {
   // Switch video codec dynamically ("h264" or "jpeg")
   const handleToggleCodec = async (newCodec: "jpeg" | "h264") => {
     setVideoCodec(newCodec);
-    hasKeyframeRef.current = false;
-    if (newCodec === "h264") {
-      if (!decoderRef.current || decoderRef.current.state === "closed") {
-        decoderRef.current = initVideoDecoder();
-      } else if (decoderRef.current.state === "configured") {
-        decoderRef.current.reset();
-        decoderRef.current.configure({
-          codec: "avc1.42E01F",
-          optimizeForLatency: true,
-          hardwareAcceleration: "prefer-hardware",
-        });
-      }
-    } else {
-      if (decoderRef.current && decoderRef.current.state !== "closed") {
-        try {
-          decoderRef.current.close();
-        } catch (e) {}
-        decoderRef.current = null;
-      }
-    }
+    setVideoNotice(null);
+    videoViewRef.current?.reset();
     try {
       await invoke("set_video_codec", { codec: newCodec });
     } catch (err) {
@@ -849,16 +605,10 @@ function App() {
       connected: false,
       status: "Disconnected",
     }));
-    setFps(0);
+    setViewing(false);
     setIncomingRequest(null);
     setDisplays([]);
-    hasKeyframeRef.current = false;
-    if (decoderRef.current && decoderRef.current.state !== "closed") {
-      try {
-        decoderRef.current.close();
-      } catch (e) {}
-      decoderRef.current = null;
-    }
+    videoViewRef.current?.reset();
 
     // 2. Shut down backend WebRTC and notify remote peer
     try {
@@ -874,114 +624,6 @@ function App() {
     navigator.clipboard.writeText(myPeerId);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
-  };
-
-  // Calculate coordinates on the Host screen
-  const getCanvasCoordinates = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    const canvas = canvasRef.current;
-    if (!canvas) return { x: 20, y: 30 };
-
-    const rect = canvas.getBoundingClientRect();
-    const scaleX = canvas.width / rect.width;
-    const scaleY = canvas.height / rect.height;
-
-    const rawX = Math.round((e.clientX - rect.left) * scaleX);
-    const rawY = Math.round((e.clientY - rect.top) * scaleY);
-
-    // Safeguard: Keep coordinates safely away from corners and top menu bar to avoid macOS Hot Corners at (0, 0)
-    return {
-      x: Math.max(15, Math.min(canvas.width - 15, rawX)),
-      y: Math.max(25, Math.min(canvas.height - 15, rawY)),
-    };
-  };
-
-  // Mouse event handlers (throttled to 40 events/sec to prevent WebRTC congestion)
-  const lastMouseMoveTimeRef = useRef<number>(0);
-  const handleMouseMove = async (e: React.MouseEvent<HTMLCanvasElement>) => {
-    if (!connState.connected || mode !== "viewer") return;
-
-    // In "same_pc" test mode, do NOT forward hover moves to prevent cursor loops on 1 machine!
-    // Only forward mouse moves when user is dragging (mouse button held down)
-    if (controlMode === "same_pc" && !isMouseDownRef.current) {
-      return;
-    }
-
-    const now = performance.now();
-    if (now - lastMouseMoveTimeRef.current < 25) {
-      return;
-    }
-    lastMouseMoveTimeRef.current = now;
-    const { x, y } = getCanvasCoordinates(e);
-    try {
-      await invoke("send_input", { eventType: "mouse_move", x, y });
-    } catch (error) {
-      console.error("Send input error:", error);
-    }
-  };
-
-  const handleMouseDown = async (e: React.MouseEvent<HTMLCanvasElement>) => {
-    if (!connState.connected || mode !== "viewer") return;
-    isMouseDownRef.current = true;
-    canvasRef.current?.focus();
-    const { x, y } = getCanvasCoordinates(e);
-    const eventType = e.button === 2 ? "right_mouse_down" : "mouse_down";
-    try {
-      await invoke("send_input", { eventType, x, y });
-    } catch (error) {
-      console.error("Send input error:", error);
-    }
-  };
-
-  const handleMouseUp = async (e: React.MouseEvent<HTMLCanvasElement>) => {
-    if (!connState.connected || mode !== "viewer") return;
-    isMouseDownRef.current = false;
-    const { x, y } = getCanvasCoordinates(e);
-    const eventType = e.button === 2 ? "right_mouse_up" : "mouse_up";
-    try {
-      await invoke("send_input", { eventType, x, y });
-    } catch (error) {
-      console.error("Send input error:", error);
-    }
-  };
-
-  const handleWheel = async (e: React.WheelEvent<HTMLCanvasElement>) => {
-    if (!connState.connected || mode !== "viewer") return;
-    try {
-      await invoke("send_input", {
-        eventType: "mouse_scroll",
-        x: Math.round(e.deltaX),
-        y: Math.round(e.deltaY),
-      });
-    } catch (error) {
-      console.error("Send scroll error:", error);
-    }
-  };
-
-  // Keyboard event forwarding
-  const handleKeyDown = async (e: React.KeyboardEvent<HTMLCanvasElement>) => {
-    if (!connState.connected || mode !== "viewer") return;
-    const keyCode = getMacKeyCode(e.code);
-    if (keyCode !== null) {
-      e.preventDefault();
-      try {
-        await invoke("send_key", { keyCode, pressed: true });
-      } catch (error) {
-        console.error("Send keydown error:", error);
-      }
-    }
-  };
-
-  const handleKeyUp = async (e: React.KeyboardEvent<HTMLCanvasElement>) => {
-    if (!connState.connected || mode !== "viewer") return;
-    const keyCode = getMacKeyCode(e.code);
-    if (keyCode !== null) {
-      e.preventDefault();
-      try {
-        await invoke("send_key", { keyCode, pressed: false });
-      } catch (error) {
-        console.error("Send keyup error:", error);
-      }
-    }
   };
 
   // Fullscreen toggle
@@ -1175,7 +817,7 @@ function App() {
                 <span>Video Codec</span>
               </div>
               <span className="text-[10px] font-mono text-primary/80">
-                {videoCodec === "h264" ? "H.264 HW" : "JPEG Tile"}
+                {videoCodec === "h264" ? "H.264" : "JPEG Tile"}
               </span>
             </div>
             <div className="grid grid-cols-2 gap-1 bg-muted/40 p-1 rounded-xl border border-border text-xs">
@@ -1464,19 +1106,11 @@ function App() {
             connState.connected ? "opacity-100 scale-100" : "opacity-80 scale-95 blur-xs"
           }`}
         >
-          <div className="relative rounded-lg overflow-hidden shadow-2xl shadow-primary/10 border border-border bg-black aspect-video max-h-[85vh] w-300 flex items-center justify-center">
+          <div className="relative rounded-lg overflow-hidden shadow-2xl shadow-primary/10 border border-border bg-black aspect-video max-h-[85vh] w-300 max-w-full flex items-center justify-center">
             <canvas
               ref={canvasRef}
-              className="max-w-full max-h-full block cursor-crosshair focus:outline-none"
+              className="absolute inset-0 m-auto max-w-full max-h-full cursor-crosshair focus:outline-none"
               tabIndex={0}
-              onContextMenu={(e) => e.preventDefault()}
-              onMouseMove={handleMouseMove}
-              onMouseDown={handleMouseDown}
-              onMouseUp={handleMouseUp}
-              onMouseLeave={() => { isMouseDownRef.current = false; }}
-              onWheel={handleWheel}
-              onKeyDown={handleKeyDown}
-              onKeyUp={handleKeyUp}
             />
             {!connState.connected && (
               <div className="absolute inset-0 flex items-center justify-center flex-col gap-4 text-muted-foreground animate-float">
@@ -1636,6 +1270,12 @@ function App() {
           )}
 
           {/* File Transfer Error Toast */}
+          {videoNotice && (
+            <div role="status" className="p-3.5 rounded-xl glass border border-border text-xs shadow-2xl animate-fade-in pointer-events-auto bg-card/90">
+              <div className="font-semibold text-foreground">Switched to JPEG video</div>
+              <div className="text-muted-foreground">{videoNotice}</div>
+            </div>
+          )}
           {fileError && (
             <div role="alert" className="p-3.5 rounded-xl glass border border-destructive/40 text-xs shadow-2xl animate-fade-in pointer-events-auto bg-card/90">
               <div className="font-semibold text-destructive">File transfer failed</div>

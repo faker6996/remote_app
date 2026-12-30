@@ -1,3 +1,6 @@
+mod keymap;
+mod scroll;
+
 #[cfg(target_os = "windows")]
 mod windows;
 

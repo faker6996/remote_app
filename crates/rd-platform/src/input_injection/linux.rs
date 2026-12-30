@@ -4,6 +4,7 @@ use rd_core::domain::{
     ports::InputInjector,
     error::InjectionError,
 };
+use super::{keymap, scroll::Steps};
 use tracing::debug;
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto;
@@ -14,6 +15,8 @@ use x11rb::rust_connection::RustConnection;
 pub struct LinuxInputInjector {
     conn: RustConnection,
     root: xproto::Window,
+    scroll_x: Steps<120>,
+    scroll_y: Steps<120>,
 }
 
 impl LinuxInputInjector {
@@ -30,7 +33,17 @@ impl LinuxInputInjector {
         Ok(Self {
             conn,
             root,
+            scroll_x: Steps::default(),
+            scroll_y: Steps::default(),
         })
+    }
+}
+
+impl Drop for LinuxInputInjector {
+    fn drop(&mut self) {
+        // The X server discards requests it has not read when the connection closes, which would
+        // lose the last key releases. A round trip makes sure they are done.
+        let _ = x11rb::wrapper::ConnectionExt::sync(&self.conn);
     }
 }
 
@@ -45,8 +58,8 @@ impl InputInjector for LinuxInputInjector {
                     0,
                     0,
                     self.root,
-                    x as i16,
-                    y as i16,
+                    x.clamp(0, i16::MAX as i32) as i16,
+                    y.clamp(0, i16::MAX as i32) as i16,
                     0,
                 ).map_err(|e| InjectionError::InjectionFailed(e.to_string()))?;
             }
@@ -78,25 +91,23 @@ impl InputInjector for LinuxInputInjector {
             }
             
             InputEvent::MouseScroll { delta_x, delta_y } => {
-                if delta_y != 0 {
-                    let button: u8 = if delta_y > 0 { 4 } else { 5 }; // 4 = Up, 5 = Down
-                    // Send Press then Release
-                    self.conn.xtest_fake_input(xproto::BUTTON_PRESS_EVENT, button, 0, self.root, 0, 0, 0)
-                        .map_err(|e| InjectionError::InjectionFailed(e.to_string()))?;
-                    self.conn.xtest_fake_input(xproto::BUTTON_RELEASE_EVENT, button, 0, self.root, 0, 0, 0)
-                        .map_err(|e| InjectionError::InjectionFailed(e.to_string()))?;
-                }
-                
-                if delta_x != 0 {
-                    let button: u8 = if delta_x > 0 { 7 } else { 6 }; // 7 = Right, 6 = Left
-                    self.conn.xtest_fake_input(xproto::BUTTON_PRESS_EVENT, button, 0, self.root, 0, 0, 0)
-                        .map_err(|e| InjectionError::InjectionFailed(e.to_string()))?;
-                    self.conn.xtest_fake_input(xproto::BUTTON_RELEASE_EVENT, button, 0, self.root, 0, 0, 0)
-                        .map_err(|e| InjectionError::InjectionFailed(e.to_string()))?;
+                // X11 scrolls by clicking buttons: 4 up, 5 down, 6 left, 7 right
+                for (steps, back, forward) in [(self.scroll_y.take(delta_y), 4, 5), (self.scroll_x.take(delta_x), 6, 7)] {
+                    let button = if steps < 0 { back } else { forward };
+                    for _ in 0..steps.abs() {
+                        for type_ in [xproto::BUTTON_PRESS_EVENT, xproto::BUTTON_RELEASE_EVENT] {
+                            self.conn.xtest_fake_input(type_, button, 0, self.root, 0, 0, 0)
+                                .map_err(|e| InjectionError::InjectionFailed(e.to_string()))?;
+                        }
+                    }
                 }
             }
             
             InputEvent::KeyPress { key, pressed } => {
+                let Some(keycode) = keymap::to_x11(key.0) else {
+                    debug!("Ignoring unknown key {}", key.0);
+                    return Ok(());
+                };
                 let type_ = if pressed {
                     xproto::KEY_PRESS_EVENT
                 } else {
@@ -105,7 +116,7 @@ impl InputInjector for LinuxInputInjector {
                 
                 self.conn.xtest_fake_input(
                     type_,
-                    key.0 as u8,
+                    keycode,
                     0,
                     self.root,
                     0,

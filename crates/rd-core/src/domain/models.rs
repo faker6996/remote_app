@@ -156,6 +156,7 @@ pub struct InputEventData {
 pub enum InputEvent {
     MouseMove { x: i32, y: i32 },
     MouseButton { button: MouseButton, pressed: bool },
+    /// Positive is right/down; one notch of a mouse wheel is 120
     MouseScroll { delta_x: i32, delta_y: i32 },
     KeyPress { key: KeyCode, pressed: bool },
 }
@@ -169,11 +170,11 @@ pub enum MouseButton {
     X2,
 }
 
+/// Physical key as a Linux evdev code (`KEY_*`). Hosts translate it to their own codes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeyCode(pub u32);
 
 impl KeyCode {
-    // Common key codes (platform-agnostic, will be mapped to OS-specific)
     pub const ESCAPE: Self = Self(0x01);
     pub const ENTER: Self = Self(0x1C);
     pub const SPACE: Self = Self(0x39);
