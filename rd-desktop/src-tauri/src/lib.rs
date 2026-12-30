@@ -1,3 +1,5 @@
+mod files;
+
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 use sha2::{Digest, Sha256};
@@ -11,6 +13,8 @@ use rd_core::domain::models::{AuthToken, CodecType, EncoderConfig, FrameFormat, 
 use rd_core::domain::ports::ProtocolMessage;
 use rd_transport::quic::QuicClient;
 use rd_transport::webrtc::WebRTCTransport;
+
+use files::{FileTransfers, OutgoingEvent};
 
 /// Connection mode for the app
 #[derive(Clone, PartialEq, Debug)]
@@ -27,6 +31,30 @@ pub struct FrameResponse {
     pub jpeg_base64: String,
 }
 
+/// What the host lets the viewer do during one session. Enforced in this backend.
+#[derive(serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SessionPermissions {
+    pub input: bool,
+    pub clipboard: bool,
+    pub files: bool,
+    /// Streams the default input device, i.e. usually the microphone.
+    pub audio: bool,
+}
+
+impl SessionPermissions {
+    /// Granted when the viewer proves the unattended password. The microphone is never included.
+    const UNATTENDED: Self = Self { input: true, clipboard: true, files: true, audio: false };
+}
+
+/// Aborts the task when dropped, so ending a session also ends its child tasks.
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 // State to hold the active remote session and WebRTC workers
 struct AppState {
     session: Option<Arc<Mutex<RemoteSession>>>,
@@ -37,7 +65,8 @@ struct AppState {
     latest_frame: Arc<Mutex<Option<FrameResponse>>>,
     host_task: Option<tokio::task::JoinHandle<()>>,
     viewer_task: Option<tokio::task::JoinHandle<()>>,
-    pending_auth_tx: Option<oneshot::Sender<(bool, bool)>>, // (accepted, allow_input)
+    pending_auth_tx: Option<oneshot::Sender<Option<SessionPermissions>>>, // None = declined
+    files: Arc<FileTransfers>,
     stream_quality: Arc<AtomicU8>,
     video_codec: Arc<Mutex<CodecType>>,
     unattended_password_hash: Arc<Mutex<Option<String>>>,
@@ -55,10 +84,18 @@ impl AppState {
             host_task: None,
             viewer_task: None,
             pending_auth_tx: None,
+            files: Arc::new(FileTransfers::new(get_download_dir())),
             stream_quality: Arc::new(AtomicU8::new(70)),
             video_codec: Arc::new(Mutex::new(CodecType::H264)),
             unattended_password_hash: Arc::new(Mutex::new(None)),
         }
+    }
+
+    /// Drop the previous session's file transfers and start with a clean set.
+    async fn reset_files(&mut self) -> Arc<FileTransfers> {
+        self.files.cancel_all().await;
+        self.files = Arc::new(FileTransfers::new(get_download_dir()));
+        self.files.clone()
     }
 }
 
@@ -97,80 +134,101 @@ fn rand_id() -> u32 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap().subsec_nanos()
 }
 
-struct PendingIncomingFile {
-    file_name: String,
-    file_size: u64,
-    chunks: std::collections::HashMap<u32, Vec<u8>>,
-    total_chunks: u32,
-}
-
+/// Handle clipboard and file messages from the peer. Returns the reply to send, if any.
 async fn handle_file_and_clipboard_msg(
     msg: &ProtocolMessage,
-    pending_files: &mut std::collections::HashMap<String, PendingIncomingFile>,
-    clip_mgr: &Arc<rd_platform::ClipboardManager>,
+    allow_clipboard: bool,
+    allow_files: bool,
+    files: &FileTransfers,
+    clip_mgr: &rd_platform::ClipboardManager,
     app_handle: &tauri::AppHandle,
-) {
+) -> Option<ProtocolMessage> {
+    let reject = |transfer_id: &String| ProtocolMessage::FileTransferResponse {
+        transfer_id: transfer_id.clone(),
+        accepted: false,
+    };
+    let emit_failure = |transfer_id: &String, failure: &files::Failure| {
+        error!("File transfer {:?} failed: {}", failure.file_name, failure.reason);
+        let _ = app_handle.emit("file_transfer_failed", serde_json::json!({
+            "transfer_id": transfer_id,
+            "file_name": failure.file_name,
+            "reason": failure.reason,
+        }));
+    };
+
     match msg {
-        ProtocolMessage::ClipboardSync { text } => {
+        ProtocolMessage::ClipboardSync { text } if allow_clipboard => {
             clip_mgr.set_synced(text).await;
             let _ = rd_platform::ClipboardManager::write_text(text);
             let _ = app_handle.emit("clipboard_synced", text);
         }
-        ProtocolMessage::FileTransferRequest { transfer_id, file_name, file_size } => {
-            info!("Incoming file transfer: {} ({} bytes)", file_name, file_size);
-            pending_files.insert(transfer_id.clone(), PendingIncomingFile {
-                file_name: file_name.clone(),
-                file_size: *file_size,
-                chunks: std::collections::HashMap::new(),
-                total_chunks: 0,
-            });
-            let _ = app_handle.emit("file_transfer_started", serde_json::json!({
-                "transfer_id": transfer_id,
-                "file_name": file_name,
-                "file_size": file_size,
-            }));
+        ProtocolMessage::FileTransferRequest { transfer_id, .. } if !allow_files => {
+            info!("File transfer refused: not permitted in this session");
+            return Some(reject(transfer_id));
         }
-        ProtocolMessage::FileChunk { transfer_id, chunk_index, total_chunks, data } => {
-            if let Some(incoming) = pending_files.get_mut(transfer_id) {
-                incoming.total_chunks = *total_chunks;
-                incoming.chunks.insert(*chunk_index, data.clone());
-                let percent = ((incoming.chunks.len() as f32 / *total_chunks as f32) * 100.0) as u32;
-                let _ = app_handle.emit("file_transfer_progress", serde_json::json!({
-                    "transfer_id": transfer_id,
-                    "file_name": incoming.file_name,
-                    "percent": percent,
-                    "is_sender": false,
-                }));
+        ProtocolMessage::FileTransferRequest { transfer_id, file_name, file_size } => {
+            match files.offer(transfer_id, file_name, *file_size).await {
+                Ok(name) => {
+                    info!("Peer offers file {:?} ({} bytes)", name, file_size);
+                    let _ = app_handle.emit("file_transfer_request", serde_json::json!({
+                        "transfer_id": transfer_id,
+                        "file_name": name,
+                        "file_size": file_size,
+                    }));
+                }
+                Err(e) => {
+                    error!("File offer refused: {}", e);
+                    return Some(reject(transfer_id));
+                }
+            }
+        }
+        ProtocolMessage::FileTransferResponse { transfer_id, accepted } => {
+            let event = if *accepted { OutgoingEvent::Accepted } else { OutgoingEvent::Rejected };
+            files.notify_outgoing(transfer_id, event).await;
+        }
+        ProtocolMessage::FileChunk { transfer_id, chunk_index, data, .. } => {
+            match files.chunk(transfer_id, *chunk_index, data).await {
+                Ok(Some(progress)) => {
+                    let _ = app_handle.emit("file_transfer_progress", serde_json::json!({
+                        "transfer_id": transfer_id,
+                        "file_name": progress.file_name,
+                        "percent": progress.percent,
+                        "is_sender": false,
+                    }));
+                }
+                Ok(None) => {}
+                Err(failure) => {
+                    emit_failure(transfer_id, &failure);
+                    return Some(reject(transfer_id));
+                }
             }
         }
         ProtocolMessage::FileTransferComplete { transfer_id } => {
-            if let Some(incoming) = pending_files.remove(transfer_id) {
-                let mut full_data = Vec::with_capacity(incoming.file_size as usize);
-                for i in 0..incoming.total_chunks {
-                    if let Some(c) = incoming.chunks.get(&i) {
-                        full_data.extend_from_slice(c);
-                    }
+            // The receiver echoes this message once the file is on disk.
+            if files.notify_outgoing(transfer_id, OutgoingEvent::Saved).await {
+                return None;
+            }
+            match files.complete(transfer_id).await {
+                Ok(Some(saved)) => {
+                    info!("File saved to {:?}", saved.path);
+                    let _ = app_handle.emit("file_transfer_complete", serde_json::json!({
+                        "transfer_id": transfer_id,
+                        "file_name": saved.file_name,
+                        "saved_path": saved.path.to_string_lossy(),
+                        "file_size": saved.size,
+                    }));
+                    return Some(ProtocolMessage::FileTransferComplete { transfer_id: transfer_id.clone() });
                 }
-                let target_dir = get_download_dir();
-                let save_path = target_dir.join(&incoming.file_name);
-                match tokio::fs::write(&save_path, &full_data).await {
-                    Ok(_) => {
-                        info!("File saved successfully to {:?}", save_path);
-                        let _ = app_handle.emit("file_transfer_complete", serde_json::json!({
-                            "transfer_id": transfer_id,
-                            "file_name": incoming.file_name,
-                            "saved_path": save_path.to_string_lossy(),
-                            "file_size": incoming.file_size,
-                        }));
-                    }
-                    Err(e) => {
-                        error!("Failed to write file {:?}: {}", save_path, e);
-                    }
+                Ok(None) => {}
+                Err(failure) => {
+                    emit_failure(transfer_id, &failure);
+                    return Some(reject(transfer_id));
                 }
             }
         }
         _ => {}
     }
+    None
 }
 
 /// Generate a random 6-character peer ID (e.g. "8F2A1C")
@@ -193,7 +251,7 @@ async fn start_host(
     let peer_id = generate_peer_id();
     
     // Stop any existing session
-    {
+    let files = {
         let mut app_state = state.lock().await;
         if let Some(h) = app_state.host_task.take() {
             h.abort();
@@ -209,7 +267,8 @@ async fn start_host(
         app_state.peer_id = peer_id.clone();
         app_state.remote_peer_id.clear();
         app_state.pending_auth_tx = None;
-    }
+        app_state.reset_files().await
+    };
     
     let host_peer_id = peer_id.clone();
     let state_clone = state.inner().clone();
@@ -286,7 +345,7 @@ async fn start_host(
         }
         
         let decision = if auto_accepted {
-            (true, true) // Auto-accept with full input permissions
+            Some(SessionPermissions::UNATTENDED)
         } else {
             // Prompt Host user via UI event
             let _ = app_handle_clone.emit("connection_request", serde_json::json!({
@@ -295,12 +354,12 @@ async fn start_host(
             
             // Wait for Host decision (with 60-second timeout)
             match tokio::time::timeout(tokio::time::Duration::from_secs(60), auth_rx).await {
-                Ok(Ok((accepted, allow_input))) => (accepted, allow_input),
-                _ => (false, false),
+                Ok(Ok(answer)) => answer,
+                _ => None,
             }
         };
         
-        if !decision.0 {
+        let Some(permissions) = decision else {
             info!("Connection rejected by host for peer {}", remote_peer);
             let _ = transport.send_msg(ProtocolMessage::SessionEnd {
                 session_id: SessionId::new(),
@@ -309,10 +368,9 @@ async fn start_host(
             let _ = transport.close().await;
             let _ = app_handle_clone.emit("peer_disconnected", ());
             return;
-        }
+        };
         
-        let allow_input = decision.1;
-        info!("Connection accepted by host (allow_input={})", allow_input);
+        info!("Connection accepted by host: {:?}", permissions);
         
         // Send SessionCreated to confirm acceptance
         let _ = transport.send_msg(ProtocolMessage::SessionCreated {
@@ -352,7 +410,7 @@ async fn start_host(
         let capture_for_task = capture.clone();
         let capture_for_select = capture.clone();
 
-        let mut capture_task = tokio::spawn(async move {
+        let mut capture_task = AbortOnDrop(tokio::spawn(async move {
             let mut encoder = rd_codec::JpegEncoder::with_quality(quality_ref.load(Ordering::Relaxed));
             let mut h264_encoder = rd_codec::H264Encoder::with_bitrate(2500).ok();
             let mut ticker = tokio::time::interval(tokio::time::Duration::from_millis(33)); // ~30 FPS
@@ -538,12 +596,17 @@ async fn start_host(
                 }
                 seq += 1;
             }
-        });
+        }));
         
-        // 2. Audio capture & streaming task
+        // 2. Audio capture & streaming task. This opens the microphone, so only with explicit consent.
         let transport_audio = transport.clone();
-        let (_audio_service, audio_rx) = rd_platform::AudioCaptureService::start_capture();
-        let mut audio_task = tokio::spawn(async move {
+        let (_audio_service, audio_rx) = if permissions.audio {
+            let (service, rx) = rd_platform::AudioCaptureService::start_capture();
+            (Some(service), rx)
+        } else {
+            (None, None)
+        };
+        let _audio_task = AbortOnDrop(tokio::spawn(async move {
             if let Some(mut rx) = audio_rx {
                 let mut a_seq = 0u64;
                 let mut buffer = Vec::with_capacity(9600);
@@ -565,14 +628,18 @@ async fn start_host(
                         a_seq += 1;
                     }
                 }
+                info!("Audio streaming stopped; the session continues without it");
             }
-        });
+        }));
 
         // 3. Local clipboard monitor & sync task
         let transport_clip = transport.clone();
         let clip_mgr_host = Arc::new(rd_platform::ClipboardManager::new());
         let clip_mgr_clone = clip_mgr_host.clone();
-        let mut clipboard_task = tokio::spawn(async move {
+        let _clipboard_task = AbortOnDrop(tokio::spawn(async move {
+            if !permissions.clipboard {
+                return;
+            }
             let mut interval = tokio::time::interval(tokio::time::Duration::from_millis(400));
             loop {
                 interval.tick().await;
@@ -580,7 +647,7 @@ async fn start_host(
                     let _ = transport_clip.send_msg(ProtocolMessage::ClipboardSync { text }).await;
                 }
             }
-        });
+        }));
 
         // 4. Remote message receiver task (input injection, clipboard, file transfer, multi-monitor, codec switch)
         let transport_recv = transport.clone();
@@ -588,13 +655,13 @@ async fn start_host(
         let clip_mgr_for_recv = clip_mgr_host.clone();
         let capture_for_select_recv = capture_for_select.clone();
         let codec_for_recv_task = codec_for_recv.clone();
-        let mut receiver_task = tokio::spawn(async move {
-            let injector = if allow_input {
+        let files_for_recv = files.clone();
+        let mut receiver_task = AbortOnDrop(tokio::spawn(async move {
+            let injector = if permissions.input {
                 rd_platform::create_input_injector().ok()
             } else {
                 None
             };
-            let mut pending_files = std::collections::HashMap::new();
             
             info!("Host remote message receiver started");
             loop {
@@ -630,29 +697,29 @@ async fn start_host(
                         }
                     }
                     _ => {
-                        handle_file_and_clipboard_msg(
+                        let reply = handle_file_and_clipboard_msg(
                             &msg,
-                            &mut pending_files,
+                            permissions.clipboard,
+                            permissions.files,
+                            &files_for_recv,
                             &clip_mgr_for_recv,
                             &app_handle_for_recv,
                         ).await;
+                        if let Some(reply) = reply {
+                            let _ = transport_recv.send_msg(reply).await;
+                        }
                     }
                 }
             }
-        });
+        }));
         
-        // Wait until connection drops or stop_connection is called
+        // Wait until connection drops or stop_connection is called. Audio and clipboard are
+        // optional: losing them (e.g. no microphone) must not end the session.
         tokio::select! {
-            _ = &mut capture_task => {},
-            _ = &mut audio_task => {},
-            _ = &mut clipboard_task => {},
-            _ = &mut receiver_task => {},
+            _ = &mut capture_task.0 => {},
+            _ = &mut receiver_task.0 => {},
         }
-        
-        capture_task.abort();
-        audio_task.abort();
-        clipboard_task.abort();
-        receiver_task.abort();
+        files.cancel_all().await;
         
         info!("Host session ended");
         let _ = app_handle_clone.emit("peer_disconnected", ());
@@ -670,12 +737,12 @@ async fn start_host(
 #[tauri::command]
 async fn respond_connection_request(
     accepted: bool,
-    allow_input: bool,
+    permissions: SessionPermissions,
     state: tauri::State<'_, Arc<Mutex<AppState>>>,
 ) -> Result<(), String> {
     let mut app_state = state.lock().await;
     if let Some(tx) = app_state.pending_auth_tx.take() {
-        let _ = tx.send((accepted, allow_input));
+        let _ = tx.send(accepted.then_some(permissions));
     }
     Ok(())
 }
@@ -723,7 +790,7 @@ async fn connect_peer(
     let local_peer_id = generate_peer_id();
     
     // Stop any existing session
-    {
+    let files = {
         let mut app_state = state.lock().await;
         if let Some(h) = app_state.host_task.take() {
             h.abort();
@@ -738,7 +805,8 @@ async fn connect_peer(
         app_state.mode = ConnectionMode::Viewer;
         app_state.peer_id = local_peer_id.clone();
         app_state.remote_peer_id = remote_peer_id.clone();
-    }
+        app_state.reset_files().await
+    };
     
     // Start WebRTC connection as caller
     let transport = WebRTCTransport::new_as_caller(&signaling_url, &local_peer_id, &remote_peer_id)
@@ -796,7 +864,7 @@ async fn connect_peer(
     let transport_clip = transport.clone();
     let clip_mgr_viewer = Arc::new(rd_platform::ClipboardManager::new());
     let clip_mgr_clone = clip_mgr_viewer.clone();
-    let mut viewer_clip_task = tokio::spawn(async move {
+    let viewer_clip_task = AbortOnDrop(tokio::spawn(async move {
         let mut interval = tokio::time::interval(tokio::time::Duration::from_millis(400));
         loop {
             interval.tick().await;
@@ -804,11 +872,10 @@ async fn connect_peer(
                 let _ = transport_clip.send_msg(ProtocolMessage::ClipboardSync { text }).await;
             }
         }
-    });
+    }));
     
     let clip_mgr_for_viewer = clip_mgr_viewer.clone();
-    let mut viewer_frame_task = tokio::spawn(async move {
-        let mut pending_files = std::collections::HashMap::new();
+    let mut viewer_frame_task = AbortOnDrop(tokio::spawn(async move {
         info!("Viewer frame receiver task started");
         
         struct PendingChunkedFrame {
@@ -966,27 +1033,29 @@ async fn connect_peer(
                     break;
                 }
                 other => {
-                    handle_file_and_clipboard_msg(
+                    let reply = handle_file_and_clipboard_msg(
                         &other,
-                        &mut pending_files,
+                        true,
+                        true,
+                        &files,
                         &clip_mgr_for_viewer,
                         &app_handle_clone,
                     ).await;
+                    if let Some(reply) = reply {
+                        let _ = transport_recv.send_msg(reply).await;
+                    }
                 }
             }
         }
         
         info!("Viewer session ended");
+        files.cancel_all().await;
         let _ = app_handle_clone.emit("peer_disconnected", ());
-    });
+    }));
     
     let handle = tokio::spawn(async move {
-        tokio::select! {
-            _ = &mut viewer_frame_task => {},
-            _ = &mut viewer_clip_task => {},
-        }
-        viewer_frame_task.abort();
-        viewer_clip_task.abort();
+        let _clip_task = viewer_clip_task;
+        let _ = (&mut viewer_frame_task.0).await;
     });
     
     {
@@ -998,7 +1067,8 @@ async fn connect_peer(
     Ok(format!("Connected to peer {}", remote_peer_id))
 }
 
-/// Send a file to connected remote peer (works from either Host or Viewer)
+/// Send a file to connected remote peer (works from either Host or Viewer).
+/// Returns once the peer has accepted the file and confirmed it was saved.
 #[tauri::command]
 async fn send_file(
     file_name: String,
@@ -1006,48 +1076,108 @@ async fn send_file(
     state: tauri::State<'_, Arc<Mutex<AppState>>>,
     app_handle: tauri::AppHandle,
 ) -> Result<String, String> {
-    let transport = {
+    let (transport, files) = {
         let app_state = state.lock().await;
-        app_state.webrtc_transport.clone()
-    }.ok_or("No active connection")?;
+        let transport = app_state.webrtc_transport.clone().ok_or("No active connection")?;
+        (transport, app_state.files.clone())
+    };
+    if file_data.len() as u64 > files::MAX_FILE_SIZE {
+        return Err("File is too large".into());
+    }
     
     let transfer_id = format!("{:08x}", rand_id());
-    let file_size = file_data.len() as u64;
+    let mut events = files.track_outgoing(&transfer_id).await;
+    let result = send_file_data(&transport, &transfer_id, &file_name, &file_data, &mut events, &app_handle).await;
+    files.untrack_outgoing(&transfer_id).await;
     
-    // Notify peer of incoming file transfer
+    result?;
+    info!("File sent successfully ({} bytes)", file_data.len());
+    Ok(format!("Sent file {}", file_name))
+}
+
+async fn send_file_data(
+    transport: &WebRTCTransport,
+    transfer_id: &str,
+    file_name: &str,
+    file_data: &[u8],
+    events: &mut tokio::sync::mpsc::UnboundedReceiver<OutgoingEvent>,
+    app_handle: &tauri::AppHandle,
+) -> Result<(), String> {
+    use tokio::time::{timeout, Duration};
+    const CHUNK_SIZE: usize = 32_000;
+    const ANSWER_TIMEOUT: Duration = Duration::from_secs(60);
+    let end = || ProtocolMessage::FileTransferComplete { transfer_id: transfer_id.to_string() };
+    
     transport.send_msg(ProtocolMessage::FileTransferRequest {
-        transfer_id: transfer_id.clone(),
-        file_name: file_name.clone(),
-        file_size,
+        transfer_id: transfer_id.to_string(),
+        file_name: file_name.to_string(),
+        file_size: file_data.len() as u64,
     }).await.map_err(|e| format!("Failed to send file transfer request: {}", e))?;
     
-    const CHUNK_SIZE: usize = 32_000;
-    let total_chunks = ((file_data.len() + CHUNK_SIZE - 1) / CHUNK_SIZE).max(1) as u32;
+    match timeout(ANSWER_TIMEOUT, events.recv()).await {
+        Ok(Some(OutgoingEvent::Accepted)) => {}
+        Ok(Some(_)) => return Err("The other device declined the file".into()),
+        Ok(None) => return Err("Disconnected".into()),
+        Err(_) => {
+            // Ending an unanswered offer withdraws it, which closes the prompt on the other side.
+            let _ = transport.send_msg(end()).await;
+            return Err("The other device did not answer".into());
+        }
+    }
     
+    let total_chunks = file_data.len().div_ceil(CHUNK_SIZE) as u32;
     for (i, chunk) in file_data.chunks(CHUNK_SIZE).enumerate() {
-        let chunk_index = i as u32;
+        // Nothing is expected while sending, so any event or a closed channel means "stop".
+        match events.try_recv() {
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty) => {}
+            Ok(_) => return Err("The other device stopped the transfer".into()),
+            Err(_) => return Err("Disconnected".into()),
+        }
         transport.send_msg(ProtocolMessage::FileChunk {
-            transfer_id: transfer_id.clone(),
-            chunk_index,
+            transfer_id: transfer_id.to_string(),
+            chunk_index: i as u32,
             total_chunks,
             data: chunk.to_vec(),
         }).await.map_err(|e| format!("Failed to send file chunk: {}", e))?;
         
-        let percent = (((i + 1) as f32 / total_chunks as f32) * 100.0) as u32;
         let _ = app_handle.emit("file_transfer_progress", serde_json::json!({
             "transfer_id": transfer_id,
             "file_name": file_name,
-            "percent": percent,
+            "percent": (i as u64 + 1) * 100 / total_chunks as u64,
             "is_sender": true,
         }));
     }
+    transport.send_msg(end()).await
+        .map_err(|e| format!("Failed to complete file transfer: {}", e))?;
     
-    transport.send_msg(ProtocolMessage::FileTransferComplete {
-        transfer_id: transfer_id.clone(),
-    }).await.map_err(|e| format!("Failed to complete file transfer: {}", e))?;
-    
-    info!("File {} ({} bytes) sent successfully", file_name, file_size);
-    Ok(format!("Sent file {}", file_name))
+    // Chunks may still be queued locally, so allow for a slow link (100 KB/s).
+    let save_timeout = Duration::from_secs(60 + file_data.len() as u64 / 100_000);
+    match timeout(save_timeout, events.recv()).await {
+        Ok(Some(OutgoingEvent::Saved)) => Ok(()),
+        Ok(Some(_)) => Err("The other device could not save the file".into()),
+        Ok(None) => Err("Disconnected".into()),
+        Err(_) => Err("The other device did not confirm the file".into()),
+    }
+}
+
+/// Accept or decline a file offered by the peer
+#[tauri::command]
+async fn respond_file_transfer(
+    transfer_id: String,
+    accepted: bool,
+    state: tauri::State<'_, Arc<Mutex<AppState>>>,
+) -> Result<(), String> {
+    let (transport, files) = {
+        let app_state = state.lock().await;
+        let transport = app_state.webrtc_transport.clone().ok_or("No active connection")?;
+        (transport, app_state.files.clone())
+    };
+    let result = files.respond(&transfer_id, accepted).await;
+    transport.send_msg(ProtocolMessage::FileTransferResponse {
+        transfer_id,
+        accepted: accepted && result.is_ok(),
+    }).await.map_err(|e| format!("Failed to answer file transfer: {}", e))?;
+    result
 }
 
 /// Stop hosting or disconnect from remote peer
@@ -1069,6 +1199,7 @@ async fn stop_connection(
         app_state.mode = ConnectionMode::None;
         app_state.remote_peer_id.clear();
         app_state.pending_auth_tx = None;
+        app_state.reset_files().await;
         (ht, vt, tr, lf)
     };
     
@@ -1356,6 +1487,7 @@ pub fn run() {
             set_video_codec,
             send_key,
             send_file,
+            respond_file_transfer,
             check_permissions,
             open_accessibility_settings,
             // Legacy QUIC commands

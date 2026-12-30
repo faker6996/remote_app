@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- Received files can no longer be written outside the download folder or replace existing files, and are only saved after the recipient confirms.
+- The host chooses input, clipboard, file and microphone access for each session; the backend enforces it.
+- The microphone is no longer streamed by default.
+
+### Fixed
+
+- A host without a microphone no longer loses the session right after connecting.
+- Ending a session now also stops its capture, clipboard and input tasks.
+
 ### Planned
 
 - Hardware-accelerated H.264 / AV1 video encoding (VideoToolbox / NVENC)

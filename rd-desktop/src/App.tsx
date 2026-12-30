@@ -35,6 +35,41 @@ interface ConnectionState {
 type ConnectionMode = "host" | "viewer";
 type StreamQuality = "speed" | "balanced" | "best";
 
+// Mirrors SessionPermissions in src-tauri/src/lib.rs
+interface SessionPermissions {
+  input: boolean;
+  clipboard: boolean;
+  files: boolean;
+  audio: boolean;
+}
+
+// The microphone is off unless the host turns it on for this session
+const DEFAULT_PERMISSIONS: SessionPermissions = { input: true, clipboard: true, files: true, audio: false };
+
+const PERMISSION_LABELS: [keyof SessionPermissions, string][] = [
+  ["input", "Allow remote keyboard and mouse control"],
+  ["clipboard", "Share clipboard text in both directions"],
+  ["files", "Let the viewer offer files (you confirm each one)"],
+  ["audio", "Share this computer's microphone"],
+];
+
+interface FileOffer {
+  transfer_id: string;
+  file_name: string;
+  file_size: number;
+}
+
+const formatBytes = (bytes: number): string => {
+  const units = ["B", "KB", "MB", "GB"];
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  return `${unit === 0 ? value : value.toFixed(1)} ${units[unit]}`;
+};
+
 interface DisplayInfo {
   id: number;
   name: string;
@@ -166,7 +201,11 @@ function App() {
 
   // Incoming connection request modal state (AnyDesk style authorization)
   const [incomingRequest, setIncomingRequest] = useState<{ remote_peer_id: string } | null>(null);
-  const [allowRemoteInput, setAllowRemoteInput] = useState<boolean>(true);
+  const [permissions, setPermissions] = useState<SessionPermissions>(DEFAULT_PERMISSIONS);
+
+  // Files offered by the peer, waiting for an answer (oldest first)
+  const [fileOffers, setFileOffers] = useState<FileOffer[]>([]);
+  const [fileError, setFileError] = useState<string | null>(null);
 
   // Control mode: "same_pc" (Click-Only & Drag to prevent cursor feedback loop) vs "remote_full" (Full remote)
   const [controlMode, setControlMode] = useState<"same_pc" | "remote_full">("same_pc");
@@ -244,6 +283,8 @@ function App() {
     let unlistenClipboard: (() => void) | undefined;
     let unlistenFileProgress: (() => void) | undefined;
     let unlistenFileComplete: (() => void) | undefined;
+    let unlistenFileRequest: (() => void) | undefined;
+    let unlistenFileFailed: (() => void) | undefined;
     let unlistenTile: (() => void) | undefined;
     let unlistenH264: (() => void) | undefined;
     let unlistenDisplayList: (() => void) | undefined;
@@ -251,6 +292,7 @@ function App() {
     const setupListeners = async () => {
       // Incoming request from viewer wanting to connect
       unlistenRequest = await listen<{ remote_peer_id: string }>("connection_request", (event) => {
+        setPermissions(DEFAULT_PERMISSIONS);
         setIncomingRequest({ remote_peer_id: event.payload.remote_peer_id });
       });
 
@@ -266,6 +308,8 @@ function App() {
 
       unlistenDisconnected = await listen("peer_disconnected", () => {
         setIncomingRequest(null);
+        setFileOffers([]);
+        setTransferProgress(null);
         setDisplays([]);
         hasKeyframeRef.current = false;
         if (decoderRef.current && decoderRef.current.state !== "closed") {
@@ -333,6 +377,20 @@ function App() {
         setClipboardToast(preview);
         setTimeout(() => setClipboardToast(null), 3000);
       });
+
+      // Peer offers a file: ask before anything is written
+      unlistenFileRequest = await listen<FileOffer>("file_transfer_request", (event) => {
+        setFileOffers((prev) => [...prev, event.payload]);
+      });
+
+      unlistenFileFailed = await listen<{ transfer_id: string; file_name: string; reason: string }>(
+        "file_transfer_failed",
+        (event) => {
+          setFileOffers((prev) => prev.filter((o) => o.transfer_id !== event.payload.transfer_id));
+          setTransferProgress(null);
+          setFileError(`${event.payload.file_name}: ${event.payload.reason}`);
+        }
+      );
 
       // File transfer progress
       unlistenFileProgress = await listen<{
@@ -471,6 +529,8 @@ function App() {
       if (unlistenClipboard) unlistenClipboard();
       if (unlistenFileProgress) unlistenFileProgress();
       if (unlistenFileComplete) unlistenFileComplete();
+      if (unlistenFileRequest) unlistenFileRequest();
+      if (unlistenFileFailed) unlistenFileFailed();
       if (unlistenTile) unlistenTile();
       if (unlistenH264) unlistenH264();
       if (unlistenDisplayList) unlistenDisplayList();
@@ -523,6 +583,22 @@ function App() {
     };
   }, []);
 
+  // Hide the file error after a while
+  useEffect(() => {
+    if (!fileError) return;
+    const timer = setTimeout(() => setFileError(null), 6000);
+    return () => clearTimeout(timer);
+  }, [fileError]);
+
+  const handleRespondFile = async (offer: FileOffer, accepted: boolean) => {
+    setFileOffers((prev) => prev.filter((o) => o.transfer_id !== offer.transfer_id));
+    try {
+      await invoke("respond_file_transfer", { transferId: offer.transfer_id, accepted });
+    } catch (err) {
+      setFileError(`${offer.file_name}: ${err}`);
+    }
+  };
+
   const handleFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -538,6 +614,8 @@ function App() {
         });
       } catch (err) {
         console.error("Failed to send file:", err);
+        setTransferProgress(null);
+        setFileError(`${file.name}: ${err}`);
       }
     };
     reader.readAsArrayBuffer(file);
@@ -661,7 +739,7 @@ function App() {
     try {
       await invoke("respond_connection_request", {
         accepted,
-        allowInput: allowRemoteInput,
+        permissions,
       });
       if (!accepted) {
         setIncomingRequest(null);
@@ -919,15 +997,23 @@ function App() {
             </div>
 
             <div className="space-y-3">
-              <label className="flex items-center gap-3 p-3 rounded-lg bg-muted/20 border border-border cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={allowRemoteInput}
-                  onChange={(e) => setAllowRemoteInput(e.target.checked)}
-                  className="size-4 rounded text-primary focus:ring-primary"
-                />
-                <span className="text-sm font-medium">Allow remote keyboard and mouse control</span>
-              </label>
+              {PERMISSION_LABELS.map(([key, label]) => (
+                <label
+                  key={key}
+                  className="flex items-center gap-3 p-3 rounded-lg bg-muted/20 border border-border cursor-pointer select-none"
+                >
+                  <input
+                    type="checkbox"
+                    checked={permissions[key]}
+                    onChange={(e) => {
+                      const { checked } = e.target;
+                      setPermissions((prev) => ({ ...prev, [key]: checked }));
+                    }}
+                    className="size-4 rounded text-primary focus:ring-primary"
+                  />
+                  <span className="text-sm font-medium">{label}</span>
+                </label>
+              ))}
             </div>
 
             <div className="flex gap-3">
@@ -1257,6 +1343,46 @@ function App() {
         ref={containerRef}
         className="flex-1 relative bg-background flex items-center justify-center p-8 overflow-hidden select-none"
       >
+        {/* Incoming File Offer */}
+        {!incomingRequest && fileOffers.length > 0 && (
+          <div className="absolute inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="file-offer-title"
+              className="bg-card border border-border shadow-2xl rounded-2xl max-w-md w-full p-6 space-y-6 animate-scale-up"
+            >
+              <div className="flex items-center gap-3">
+                <div className="size-12 rounded-xl bg-primary/20 text-primary flex items-center justify-center shrink-0">
+                  <IconDownload className="size-7" />
+                </div>
+                <div>
+                  <h3 id="file-offer-title" className="text-lg font-bold text-foreground">Receive this file?</h3>
+                  <p className="text-xs text-muted-foreground">It will be saved to your Downloads folder</p>
+                </div>
+              </div>
+              <div className="p-4 rounded-xl bg-muted/40 border border-border space-y-1">
+                <div className="text-sm font-medium text-foreground break-all">{fileOffers[0].file_name}</div>
+                <div className="text-xs text-muted-foreground font-mono">{formatBytes(fileOffers[0].file_size)}</div>
+              </div>
+              <div className="flex gap-3">
+                <button
+                  onClick={() => handleRespondFile(fileOffers[0], false)}
+                  className="flex-1 py-3 px-4 rounded-xl font-medium text-sm bg-destructive/10 hover:bg-destructive text-destructive hover:text-destructive-foreground transition-all cursor-pointer"
+                >
+                  Decline
+                </button>
+                <button
+                  onClick={() => handleRespondFile(fileOffers[0], true)}
+                  className="flex-1 py-3 px-4 rounded-xl font-medium text-sm bg-success hover:bg-success/90 text-white shadow-lg shadow-success/20 transition-all cursor-pointer"
+                >
+                  Save file
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* Background Grid Pattern */}
         <div className="absolute inset-0 opacity-[0.03] bg-[linear-gradient(to_right,var(--border)_1px,transparent_1px),linear-gradient(to_bottom,var(--border)_1px,transparent_1px)] bg-size-[24px_24px]"></div>
 
@@ -1433,6 +1559,14 @@ function App() {
                   style={{ width: `${transferProgress.percent}%` }}
                 />
               </div>
+            </div>
+          )}
+
+          {/* File Transfer Error Toast */}
+          {fileError && (
+            <div role="alert" className="p-3.5 rounded-xl glass border border-destructive/40 text-xs shadow-2xl animate-fade-in pointer-events-auto bg-card/90">
+              <div className="font-semibold text-destructive">File transfer failed</div>
+              <div className="text-muted-foreground break-words">{fileError}</div>
             </div>
           )}
 
