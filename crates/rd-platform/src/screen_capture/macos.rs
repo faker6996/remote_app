@@ -34,48 +34,45 @@ struct StreamHandler {
 
 impl StreamOutput for StreamHandler {
     fn did_output_sample_buffer(&self, sample: CMSampleBuffer, of_type: SCStreamOutputType) {
-        match of_type {
-            SCStreamOutputType::Screen => {
-                // Get pixel buffer from sample
-                let pixel_buffer = match &sample.pixel_buffer {
-                    Some(pb) => pb,
-                    None => {
-                        warn!("macOS: No pixel buffer in sample");
-                        return;
-                    }
-                };
-
-                // Lock the buffer for reading (using crate's API which has typo "adress")
-                if !pixel_buffer.lock() {
-                    warn!("macOS: Failed to lock pixel buffer");
+        if let SCStreamOutputType::Screen = of_type {
+            // Get pixel buffer from sample
+            let pixel_buffer = match &sample.pixel_buffer {
+                Some(pb) => pb,
+                None => {
+                    warn!("macOS: No pixel buffer in sample");
                     return;
                 }
+            };
 
-                // Use dimensions from display (since this crate version doesn't expose CVPixelBufferGetWidth etc)
-                let width = self.dimensions.width;
-                let height = self.dimensions.height;
-                LAST_CAPTURE_WIDTH.store(width as i32, Ordering::Relaxed);
-                LAST_CAPTURE_HEIGHT.store(height as i32, Ordering::Relaxed);
-                // Get raw pixel data pointer (note: crate has typo "adress")
-                let base_ptr = pixel_buffer.get_base_adress();
-                if base_ptr.is_null() {
-                    warn!("macOS: Null base address");
-                    pixel_buffer.unlock();
-                    return;
-                }
-
-                let data_size = width as usize * height as usize * 4;
-                self.tx.send_modify(|slot| {
-                    let frame = slot.get_or_insert_default();
-                    // SAFETY: the buffer is locked and holds at least one full frame
-                    let pixels = unsafe { std::slice::from_raw_parts(base_ptr as *const u8, data_size) };
-                    frame.data.clear();
-                    frame.data.extend_from_slice(pixels);
-                    (frame.width, frame.height, frame.format) = (width, height, PixelFormat::Bgra);
-                });
-                pixel_buffer.unlock();
+            // Lock the buffer for reading (using crate's API which has typo "adress")
+            if !pixel_buffer.lock() {
+                warn!("macOS: Failed to lock pixel buffer");
+                return;
             }
-            _ => {}
+
+            // Use dimensions from display (since this crate version doesn't expose CVPixelBufferGetWidth etc)
+            let width = self.dimensions.width;
+            let height = self.dimensions.height;
+            LAST_CAPTURE_WIDTH.store(width as i32, Ordering::Relaxed);
+            LAST_CAPTURE_HEIGHT.store(height as i32, Ordering::Relaxed);
+            // Get raw pixel data pointer (note: crate has typo "adress")
+            let base_ptr = pixel_buffer.get_base_adress();
+            if base_ptr.is_null() {
+                warn!("macOS: Null base address");
+                pixel_buffer.unlock();
+                return;
+            }
+
+            let data_size = width as usize * height as usize * 4;
+            self.tx.send_modify(|slot| {
+                let frame = slot.get_or_insert_default();
+                // SAFETY: the buffer is locked and holds at least one full frame
+                let pixels = unsafe { std::slice::from_raw_parts(base_ptr as *const u8, data_size) };
+                frame.data.clear();
+                frame.data.extend_from_slice(pixels);
+                (frame.width, frame.height, frame.format) = (width, height, PixelFormat::Bgra);
+            });
+            pixel_buffer.unlock();
         }
     }
 }
@@ -172,8 +169,8 @@ impl MacOSScreenCapture {
         // Find display matching ID or use first
         let display = displays.iter().find(|d| d.display_id == self.display_id).unwrap_or(&displays[0]).clone();
 
-        let raw_width = display.width as u32;
-        let raw_height = display.height as u32;
+        let raw_width = display.width;
+        let raw_height = display.height;
 
         // Maximum capture resolution: 1920 Full HD (preserves aspect ratio)
         let max_dim = 1920.0f32;
@@ -261,8 +258,8 @@ impl ScreenCapture for MacOSScreenCapture {
                 .map(|d| DisplayInfo {
                     id: d.display_id,
                     name: format!("Display {}", d.display_id),
-                    width: d.width as u32,
-                    height: d.height as u32,
+                    width: d.width,
+                    height: d.height,
                     x: 0, // SCDisplay doesn't expose position
                     y: 0,
                     is_primary: d.display_id == 0,
