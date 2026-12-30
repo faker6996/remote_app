@@ -2,11 +2,11 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::models::{CodecType, DisplayInfo, InputEvent, SessionPermissions, StreamQuality};
+use super::models::{CodecType, CursorShape, DisplayInfo, InputEvent, SessionPermissions, StreamQuality};
 
 /// Devices only talk to each other if they have the same version. Raise it whenever an existing
 /// message changes.
-pub const PROTOCOL_VERSION: u32 = 3;
+pub const PROTOCOL_VERSION: u32 = 4;
 
 /// Separate streams, so that a lost packet or a large file on one does not hold up the others.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -104,7 +104,7 @@ pub enum ProtocolMessage {
         width: u32,
         height: u32,
         codec: CodecType,
-        #[serde(with = "bytes")]
+        #[serde(with = "super::bytes")]
         data: Vec<u8>,
     },
     /// Host -> viewer: a changed part of the screen, as JPEG
@@ -114,7 +114,7 @@ pub enum ProtocolMessage {
         y: u32,
         width: u32,
         height: u32,
-        #[serde(with = "bytes")]
+        #[serde(with = "super::bytes")]
         data: Vec<u8>,
     },
     DisplayList {
@@ -151,7 +151,7 @@ pub enum ProtocolMessage {
     },
     FileChunk {
         transfer_id: String,
-        #[serde(with = "bytes")]
+        #[serde(with = "super::bytes")]
         data: Vec<u8>,
     },
     FileTransferComplete {
@@ -162,8 +162,15 @@ pub enum ProtocolMessage {
     AudioFrame {
         sample_rate: u32,
         channels: u16,
-        #[serde(with = "bytes")]
+        #[serde(with = "super::bytes")]
         data: Vec<u8>,
+    },
+
+    /// Host -> viewer, only from systems that capture the screen without the pointer
+    CursorShape(CursorShape),
+    CursorPosition {
+        x: i32,
+        y: i32,
     },
 }
 
@@ -179,34 +186,5 @@ impl ProtocolMessage {
             | Self::FileTransferComplete { .. } => Channel::Files,
             _ => Channel::Control,
         }
-    }
-}
-
-/// Copies byte buffers as a whole; serde would otherwise visit each byte.
-mod bytes {
-    use serde::{de::Visitor, Deserializer, Serializer};
-
-    pub fn serialize<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_bytes(bytes)
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
-        struct Bytes;
-        impl Visitor<'_> for Bytes {
-            type Value = Vec<u8>;
-
-            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-                f.write_str("bytes")
-            }
-
-            fn visit_byte_buf<E>(self, bytes: Vec<u8>) -> Result<Vec<u8>, E> {
-                Ok(bytes)
-            }
-
-            fn visit_bytes<E>(self, bytes: &[u8]) -> Result<Vec<u8>, E> {
-                Ok(bytes.to_vec())
-            }
-        }
-        deserializer.deserialize_byte_buf(Bytes)
     }
 }

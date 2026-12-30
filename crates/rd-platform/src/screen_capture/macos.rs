@@ -5,13 +5,13 @@ use rd_core::domain::{
     ports::ScreenCapture,
 };
 use screencapturekit::{
+    cm_sample_buffer::CMSampleBuffer,
     sc_content_filter::{InitParams, SCContentFilter},
-    sc_output_handler::{SCStreamOutputType, StreamOutput},
     sc_error_handler::StreamErrorHandler,
+    sc_output_handler::{SCStreamOutputType, StreamOutput},
     sc_shareable_content::SCShareableContent,
     sc_stream::SCStream,
     sc_stream_configuration::SCStreamConfiguration,
-    cm_sample_buffer::CMSampleBuffer,
 };
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::Arc;
@@ -104,7 +104,9 @@ impl MacOSScreenCapture {
         let has_permission = unsafe { CGPreflightScreenCaptureAccess() };
         if !has_permission {
             warn!("macOS: Screen Recording permission NOT granted! Requesting access dialog...");
-            unsafe { CGRequestScreenCaptureAccess(); }
+            unsafe {
+                CGRequestScreenCaptureAccess();
+            }
         } else {
             info!("macOS: Screen Recording permission is GRANTED");
         }
@@ -116,23 +118,20 @@ impl MacOSScreenCapture {
     }
 
     fn capture_core_graphics(&self, frame: &mut ScreenFrame) -> Result<(), CaptureError> {
-        let display_id = if self.display_id == 0 {
-            unsafe { core_graphics::display::CGMainDisplayID() }
-        } else {
-            self.display_id
-        };
-        
+        let display_id =
+            if self.display_id == 0 { unsafe { core_graphics::display::CGMainDisplayID() } } else { self.display_id };
+
         let display = core_graphics::display::CGDisplay::new(display_id);
         let image = display.image().ok_or_else(|| {
             CaptureError::CaptureFailed(format!("CoreGraphics display {} image returned None", display_id))
         })?;
-        
+
         let raw_width = image.width() as u32;
         let raw_height = image.height() as u32;
         let bpr = image.bytes_per_row();
         let data_ref = image.data();
         let bytes = data_ref.bytes();
-        
+
         // If retina display (>1600 width), downsample 2x for high performance and matching logical display points
         let step = if raw_width > 1600 { 2 } else { 1 };
         let out_width = raw_width / step;
@@ -143,7 +142,9 @@ impl MacOSScreenCapture {
         data.clear();
         for y in (0..raw_height).step_by(step as usize) {
             let row_offset = y as usize * bpr;
-            if row_offset >= bytes.len() { break; }
+            if row_offset >= bytes.len() {
+                break;
+            }
             let row_bytes = &bytes[row_offset..];
             for x in (0..raw_width).step_by(step as usize) {
                 let px_offset = x as usize * 4;
@@ -154,7 +155,7 @@ impl MacOSScreenCapture {
                 }
             }
         }
-        
+
         (frame.width, frame.height, frame.format) = (out_width, out_height, PixelFormat::Bgra);
         Ok(())
     }
@@ -162,43 +163,38 @@ impl MacOSScreenCapture {
     async fn start_stream(&mut self) -> Result<(), CaptureError> {
         // Fetch shareable content (synchronous in this crate version)
         let content = SCShareableContent::current();
-        
+
         let displays = content.displays;
         if displays.is_empty() {
             return Err(CaptureError::DisplayNotFound(0));
         }
-        
+
         // Find display matching ID or use first
-        let display = displays.iter()
-            .find(|d| d.display_id == self.display_id)
-            .unwrap_or(&displays[0])
-            .clone();
-        
+        let display = displays.iter().find(|d| d.display_id == self.display_id).unwrap_or(&displays[0]).clone();
+
         let raw_width = display.width as u32;
         let raw_height = display.height as u32;
-        
+
         // Maximum capture resolution: 1920 Full HD (preserves aspect ratio)
         let max_dim = 1920.0f32;
-        let scale = if raw_width as f32 > max_dim {
-            max_dim / raw_width as f32
-        } else {
-            1.0f32
-        };
+        let scale = if raw_width as f32 > max_dim { max_dim / raw_width as f32 } else { 1.0f32 };
         let width = ((raw_width as f32 * scale).round() as u32) & !1;
         let height = ((raw_height as f32 * scale).round() as u32) & !1;
-        
+
         let display_id = display.display_id;
-        
-        info!("macOS: Capturing display {} (native: {}x{}, scaled: {}x{})", 
-            display_id, raw_width, raw_height, width, height);
-        
+
+        info!(
+            "macOS: Capturing display {} (native: {}x{}, scaled: {}x{})",
+            display_id, raw_width, raw_height, width, height
+        );
+
         let filter = SCContentFilter::new(InitParams::Display(display));
         let config = SCStreamConfiguration::from_size(width, height, false);
-        
+
         let (tx, rx) = watch::channel(None);
         let dimensions = Arc::new(DisplayDimensions { width, height });
         let handler = StreamHandler { tx, dimensions };
-        
+
         // Create and start stream with ErrorHandler and add StreamOutput for screen
         struct ErrorHandler;
         impl StreamErrorHandler for ErrorHandler {
@@ -206,14 +202,14 @@ impl MacOSScreenCapture {
                 error!("macOS SCStream error occurred");
             }
         }
-        
+
         let mut stream = SCStream::new(filter, config, ErrorHandler);
         stream.add_output(handler, SCStreamOutputType::Screen);
         stream.start_capture().map_err(|e| CaptureError::CaptureFailed(format!("Start failed: {:?}", e)))?;
-        
+
         self.stream = Some(stream);
         self.rx = Some(rx);
-        
+
         info!("macOS: Stream started successfully");
         Ok(())
     }
@@ -228,7 +224,7 @@ impl ScreenCapture for MacOSScreenCapture {
                 return self.capture_core_graphics(frame);
             }
         }
-        
+
         if let Some(ref mut rx) = self.rx {
             match tokio::time::timeout(std::time::Duration::from_millis(35), rx.changed()).await {
                 Ok(Ok(())) => {
@@ -252,28 +248,32 @@ impl ScreenCapture for MacOSScreenCapture {
                 }
             }
         }
-        
+
         self.capture_core_graphics(frame)
     }
 
     async fn get_displays(&self) -> Result<Vec<DisplayInfo>, CaptureError> {
         let displays: Vec<DisplayInfo> = {
             let content = SCShareableContent::current();
-            content.displays.iter().map(|d| DisplayInfo {
-                id: d.display_id,
-                name: format!("Display {}", d.display_id),
-                width: d.width as u32,
-                height: d.height as u32,
-                x: 0, // SCDisplay doesn't expose position
-                y: 0,
-                is_primary: d.display_id == 0,
-            }).collect()
+            content
+                .displays
+                .iter()
+                .map(|d| DisplayInfo {
+                    id: d.display_id,
+                    name: format!("Display {}", d.display_id),
+                    width: d.width as u32,
+                    height: d.height as u32,
+                    x: 0, // SCDisplay doesn't expose position
+                    y: 0,
+                    is_primary: d.display_id == 0,
+                })
+                .collect()
         };
-        
+
         if !displays.is_empty() {
             return Ok(displays);
         }
-        
+
         // Fallback to CoreGraphics main display
         let main_id = unsafe { core_graphics::display::CGMainDisplayID() };
         let disp = core_graphics::display::CGDisplay::new(main_id);
@@ -288,7 +288,7 @@ impl ScreenCapture for MacOSScreenCapture {
             is_primary: true,
         }])
     }
-    
+
     async fn set_target_display(&mut self, display_id: u32) -> Result<(), CaptureError> {
         self.display_id = display_id;
         // Stop current stream if running, will restart on next capture

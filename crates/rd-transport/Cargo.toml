@@ -31,7 +31,7 @@ tracing = { workspace = true }
 # WebRTC P2P
 webrtc = "0.11"
 # The bundled certificate roots make wss:// work the same on every system
-tokio-tungstenite = { version = "0.21", features = ["rustls-tls-webpki-roots"] }
+tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
 futures-util = "0.3"
 rand = "0.8"
 sha2 = { workspace = true }

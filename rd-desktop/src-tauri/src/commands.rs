@@ -106,8 +106,7 @@ pub async fn connect_peer(
     if app.host_status().peer_id.as_deref() == Some(peer.as_str()) {
         return Err("This is the ID of this device".into());
     }
-    let slot =
-        app.begin(SessionStatus::Connecting { peer: peer.clone() }).ok_or("A session is already active")?;
+    let slot = app.begin(SessionStatus::Connecting { peer: peer.clone() }).ok_or("A session is already active")?;
     let password = password.map(|p| p.trim().to_string()).filter(|p| !p.is_empty());
     tokio::spawn(viewer::run(app.inner().clone(), slot, signaling_url, peer, password));
     Ok(())

@@ -289,8 +289,7 @@ impl Stream {
 
     fn send_changes(&mut self) -> Result<(), Stopped> {
         let refresh = std::mem::take(&mut self.refresh);
-        let changes =
-            if refresh { Changes::Everything } else { find_changes(&self.previous, &self.current) };
+        let changes = if refresh { Changes::Everything } else { find_changes(&self.previous, &self.current) };
         if matches!(changes, Changes::None) {
             self.unchanged = self.unchanged.saturating_add(1);
         } else {
@@ -349,8 +348,9 @@ impl Stream {
         let start = Instant::now();
         let encoded: Result<Vec<_>, _> = match changes {
             Changes::None => return Vec::new(),
-            Changes::Everything => encode_jpeg(&self.current, quality)
-                .map(|data| vec![self.whole_frame(CodecType::Jpeg, data)]),
+            Changes::Everything => {
+                encode_jpeg(&self.current, quality).map(|data| vec![self.whole_frame(CodecType::Jpeg, data)])
+            }
             Changes::Tiles(tiles) => tiles
                 .into_iter()
                 .map(|tile| {

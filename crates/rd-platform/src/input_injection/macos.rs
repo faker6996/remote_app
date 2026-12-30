@@ -1,12 +1,8 @@
-use async_trait::async_trait;
-use rd_core::domain::{
-    models::*,
-    ports::InputInjector,
-    error::InjectionError,
-};
 use super::{keymap, scroll::Steps};
+use crate::screen_capture::macos::{LAST_CAPTURE_HEIGHT, LAST_CAPTURE_WIDTH};
+use async_trait::async_trait;
+use rd_core::domain::{error::InjectionError, models::*, ports::InputInjector};
 use tracing::{debug, info, warn};
-use crate::screen_capture::macos::{LAST_CAPTURE_WIDTH, LAST_CAPTURE_HEIGHT};
 
 #[link(name = "ApplicationServices", kind = "framework")]
 extern "C" {
@@ -45,10 +41,9 @@ impl InputInjector for MacOSInputInjector {
     async fn inject(&mut self, event: InputEvent) -> Result<(), InjectionError> {
         let event = match event {
             // macOS counts up and left as positive. In pixels, one notch (120) is 40.
-            InputEvent::MouseScroll { delta_x, delta_y } => InputEvent::MouseScroll {
-                delta_x: -self.scroll_x.take(delta_x),
-                delta_y: -self.scroll_y.take(delta_y),
-            },
+            InputEvent::MouseScroll { delta_x, delta_y } => {
+                InputEvent::MouseScroll { delta_x: -self.scroll_x.take(delta_x), delta_y: -self.scroll_y.take(delta_y) }
+            }
             InputEvent::KeyPress { key, pressed } => match keymap::to_macos(key.0) {
                 Some(native) => InputEvent::KeyPress { key: KeyCode(native.into()), pressed },
                 None => return Ok(()),
@@ -56,11 +51,9 @@ impl InputInjector for MacOSInputInjector {
             other => other,
         };
         // Run CGEvent code in blocking context since CGEventSource is not Send
-        tokio::task::spawn_blocking(move || {
-            inject_event_sync(event)
-        })
-        .await
-        .map_err(|e| InjectionError::InjectionFailed(format!("Task join error: {}", e)))?
+        tokio::task::spawn_blocking(move || inject_event_sync(event))
+            .await
+            .map_err(|e| InjectionError::InjectionFailed(format!("Task join error: {}", e)))?
     }
 }
 
@@ -83,30 +76,29 @@ fn map_screen_coordinates(x: i32, y: i32) -> core_graphics::geometry::CGPoint {
         let target_y = (y as f64 * sy).clamp(25.0, bounds.size.height - 15.0);
         CGPoint::new(target_x, target_y)
     } else {
-        CGPoint::new((x as f64).clamp(15.0, bounds.size.width - 15.0), (y as f64).clamp(25.0, bounds.size.height - 15.0))
+        CGPoint::new(
+            (x as f64).clamp(15.0, bounds.size.width - 15.0),
+            (y as f64).clamp(25.0, bounds.size.height - 15.0),
+        )
     }
 }
 
 /// Synchronous event injection using CGEvent (runs on blocking thread).
 /// Keys and scroll distances are already in macOS units.
 fn inject_event_sync(event: InputEvent) -> Result<(), InjectionError> {
-    use core_graphics::event::{CGEvent, CGEventTapLocation, CGMouseButton, CGEventType, ScrollEventUnit};
+    use core_graphics::event::{CGEvent, CGEventTapLocation, CGEventType, CGMouseButton, ScrollEventUnit};
     use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
-    
+
     let event_source = CGEventSource::new(CGEventSourceStateID::HIDSystemState)
         .map_err(|_| InjectionError::InitializationFailed("Failed to create event source".into()))?;
-    
+
     match event {
         InputEvent::MouseMove { x, y } => {
             LAST_MOUSE_X.store(x, Ordering::Relaxed);
             LAST_MOUSE_Y.store(y, Ordering::Relaxed);
             let point = map_screen_coordinates(x, y);
-            let cg_event = CGEvent::new_mouse_event(
-                event_source,
-                CGEventType::MouseMoved,
-                point,
-                CGMouseButton::Left,
-            ).map_err(|_| InjectionError::InjectionFailed("Failed to create mouse move event".into()))?;
+            let cg_event = CGEvent::new_mouse_event(event_source, CGEventType::MouseMoved, point, CGMouseButton::Left)
+                .map_err(|_| InjectionError::InjectionFailed("Failed to create mouse move event".into()))?;
             cg_event.post(CGEventTapLocation::HID);
             Ok(())
         }
@@ -117,12 +109,12 @@ fn inject_event_sync(event: InputEvent) -> Result<(), InjectionError> {
                 MouseButton::Middle => CGMouseButton::Center,
                 _ => return Err(InjectionError::UnsupportedEvent),
             };
-            
+
             // Use last tracked mouse position for accurate click injection
             let x = LAST_MOUSE_X.load(Ordering::Relaxed);
             let y = LAST_MOUSE_Y.load(Ordering::Relaxed);
             let point = map_screen_coordinates(x, y);
-            
+
             let event_type = if pressed {
                 match button {
                     MouseButton::Left => CGEventType::LeftMouseDown,
@@ -136,34 +128,21 @@ fn inject_event_sync(event: InputEvent) -> Result<(), InjectionError> {
                     _ => CGEventType::OtherMouseUp,
                 }
             };
-            
-            let cg_event = CGEvent::new_mouse_event(
-                event_source,
-                event_type,
-                point,
-                cg_button,
-            ).map_err(|_| InjectionError::InjectionFailed("Failed to create mouse button event".into()))?;
+
+            let cg_event = CGEvent::new_mouse_event(event_source, event_type, point, cg_button)
+                .map_err(|_| InjectionError::InjectionFailed("Failed to create mouse button event".into()))?;
             cg_event.post(CGEventTapLocation::HID);
             Ok(())
         }
         InputEvent::MouseScroll { delta_x, delta_y } => {
-            let cg_event = CGEvent::new_scroll_event(
-                event_source,
-                ScrollEventUnit::PIXEL,
-                2,
-                delta_y,
-                delta_x,
-                0,
-            ).map_err(|_| InjectionError::InjectionFailed("Failed to create scroll event".into()))?;
+            let cg_event = CGEvent::new_scroll_event(event_source, ScrollEventUnit::PIXEL, 2, delta_y, delta_x, 0)
+                .map_err(|_| InjectionError::InjectionFailed("Failed to create scroll event".into()))?;
             cg_event.post(CGEventTapLocation::HID);
             Ok(())
         }
         InputEvent::KeyPress { key, pressed } => {
-            let cg_event = CGEvent::new_keyboard_event(
-                event_source,
-                key.0 as u16,
-                pressed,
-            ).map_err(|_| InjectionError::InjectionFailed("Failed to create keyboard event".into()))?;
+            let cg_event = CGEvent::new_keyboard_event(event_source, key.0 as u16, pressed)
+                .map_err(|_| InjectionError::InjectionFailed("Failed to create keyboard event".into()))?;
             cg_event.post(CGEventTapLocation::HID);
             Ok(())
         }

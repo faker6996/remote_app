@@ -20,8 +20,7 @@ use crate::session::{self, End, Session, Tasks};
 use crate::{input, video};
 
 /// Granted when the viewer proves the unattended password. The microphone is never included.
-const UNATTENDED: SessionPermissions =
-    SessionPermissions { input: true, clipboard: true, files: true, audio: false };
+const UNATTENDED: SessionPermissions = SessionPermissions { input: true, clipboard: true, files: true, audio: false };
 /// How long a viewer may take to come back after the connection broke
 pub const RESUME_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_RETRY_DELAY: Duration = Duration::from_secs(30);
@@ -216,19 +215,17 @@ async fn admit(app: &App, mut transport: WebRTCTransport) -> Option<(Slot, WebRT
                 None
             }
         },
-        Ok(HostAuth::NeedsApproval { code }) => {
-            match app.begin(SessionStatus::Connecting { peer: peer.clone() }) {
-                Some(slot) => {
-                    let answer = slot.request(peer, code);
-                    let permissions = auth::wait_for_approval(&mut transport, answer).await;
-                    permissions.map(|permissions| (slot, permissions))
-                }
-                None => {
-                    auth::refuse(&mut transport, auth::BUSY).await;
-                    None
-                }
+        Ok(HostAuth::NeedsApproval { code }) => match app.begin(SessionStatus::Connecting { peer: peer.clone() }) {
+            Some(slot) => {
+                let answer = slot.request(peer, code);
+                let permissions = auth::wait_for_approval(&mut transport, answer).await;
+                permissions.map(|permissions| (slot, permissions))
             }
-        }
+            None => {
+                auth::refuse(&mut transport, auth::BUSY).await;
+                None
+            }
+        },
     };
     match admitted {
         Some((slot, permissions)) => Some((slot, transport, permissions)),

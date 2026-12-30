@@ -1,0 +1,6 @@
+{$RD_DOMAIN} {
+	# /metrics stays private
+	@public path /ws /health
+	reverse_proxy @public signaling:3030
+	respond 404
+}

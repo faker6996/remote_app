@@ -1,57 +1,42 @@
-use async_trait::async_trait;
-use rd_core::domain::{
-    models::*,
-    ports::InputInjector,
-    error::InjectionError,
-};
 use super::{keymap, scroll};
+use async_trait::async_trait;
+use rd_core::domain::{error::InjectionError, models::*, ports::InputInjector};
 use tracing::debug;
 
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE,
-    KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, KEYBD_EVENT_FLAGS,
-    MOUSEINPUT,
-    MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
-    MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE,
-    MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL,
-    MOUSEEVENTF_HWHEEL, MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, VIRTUAL_KEY,
+    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY,
+    KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN,
+    MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN,
+    MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT,
+    VIRTUAL_KEY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN,
+    GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
 };
 
 /// Windows input injection using Win32 SendInput API
-pub struct WindowsInputInjector {
-    screen_width: i32,
-    screen_height: i32,
-}
+pub struct WindowsInputInjector;
 
 impl WindowsInputInjector {
     pub fn new() -> Result<Self, InjectionError> {
         debug!("Initializing Windows input injector");
-        let (screen_width, screen_height) = unsafe {
-            let w = GetSystemMetrics(SM_CXSCREEN);
-            let h = GetSystemMetrics(SM_CYSCREEN);
-            (if w <= 0 { 1920 } else { w }, if h <= 0 { 1080 } else { h })
-        };
-        
-        Ok(Self {
-            screen_width,
-            screen_height,
-        })
+        Ok(Self)
     }
-    
+
     fn send_input_raw(&self, input: INPUT) -> Result<(), InjectionError> {
-        let sent = unsafe {
-            SendInput(&[input], std::mem::size_of::<INPUT>() as i32)
-        };
+        let sent = unsafe { SendInput(&[input], std::mem::size_of::<INPUT>() as i32) };
         if sent != 1 {
-            return Err(InjectionError::InjectionFailed(
-                "Windows SendInput returned 0 events sent".to_string()
-            ));
+            return Err(InjectionError::InjectionFailed("Windows SendInput returned 0 events sent".to_string()));
         }
         Ok(())
     }
+}
+
+/// `SendInput` counts 65536 steps across all monitors. Rounding up makes it land on the pixel.
+fn absolute(position: i32, start: i32, size: i32) -> i32 {
+    let size = i64::from(size.max(1));
+    let offset = (i64::from(position) - i64::from(start)).clamp(0, size - 1);
+    ((offset * 65536 + size - 1) / size) as i32
 }
 
 #[async_trait]
@@ -59,18 +44,19 @@ impl InputInjector for WindowsInputInjector {
     async fn inject(&mut self, event: InputEvent) -> Result<(), InjectionError> {
         match event {
             InputEvent::MouseMove { x, y } => {
-                // Normalize to 0..65535 range for MOUSEEVENTF_ABSOLUTE
-                let norm_x = ((x as i64 * 65535) / (self.screen_width as i64).max(1)) as i32;
-                let norm_y = ((y as i64 * 65535) / (self.screen_height as i64).max(1)) as i32;
-                
+                // Asked every time, because monitors come and go
+                let [left, top, width, height] =
+                    [SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN]
+                        .map(|metric| unsafe { GetSystemMetrics(metric) });
+
                 let input = INPUT {
                     r#type: INPUT_MOUSE,
                     Anonymous: INPUT_0 {
                         mi: MOUSEINPUT {
-                            dx: norm_x,
-                            dy: norm_y,
+                            dx: absolute(x, left, width),
+                            dy: absolute(y, top, height),
                             mouseData: 0,
-                            dwFlags: MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE,
+                            dwFlags: MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
                             time: 0,
                             dwExtraInfo: 0,
                         },
@@ -78,7 +64,7 @@ impl InputInjector for WindowsInputInjector {
                 };
                 self.send_input_raw(input)
             }
-            
+
             InputEvent::MouseButton { button, pressed } => {
                 let flags = match (button, pressed) {
                     (MouseButton::Left, true) => MOUSEEVENTF_LEFTDOWN,
@@ -95,29 +81,21 @@ impl InputInjector for WindowsInputInjector {
                     MouseButton::X2 => 2,
                     _ => 0,
                 };
-                
+
                 let input = INPUT {
                     r#type: INPUT_MOUSE,
                     Anonymous: INPUT_0 {
-                        mi: MOUSEINPUT {
-                            dx: 0,
-                            dy: 0,
-                            mouseData: x_button,
-                            dwFlags: flags,
-                            time: 0,
-                            dwExtraInfo: 0,
-                        },
+                        mi: MOUSEINPUT { dx: 0, dy: 0, mouseData: x_button, dwFlags: flags, time: 0, dwExtraInfo: 0 },
                     },
                 };
                 self.send_input_raw(input)
             }
-            
+
             InputEvent::MouseScroll { delta_x, delta_y } => {
                 // Windows counts up and right as positive, with 120 per notch
-                for (flags, amount) in [
-                    (MOUSEEVENTF_WHEEL, -scroll::clamp(delta_y)),
-                    (MOUSEEVENTF_HWHEEL, scroll::clamp(delta_x)),
-                ] {
+                for (flags, amount) in
+                    [(MOUSEEVENTF_WHEEL, -scroll::clamp(delta_y)), (MOUSEEVENTF_HWHEEL, scroll::clamp(delta_x))]
+                {
                     if amount == 0 {
                         continue;
                     }
@@ -137,7 +115,7 @@ impl InputInjector for WindowsInputInjector {
                 }
                 Ok(())
             }
-            
+
             InputEvent::KeyPress { key, pressed } => {
                 let Some(key) = keymap::to_windows(key.0) else {
                     return Ok(());
@@ -152,7 +130,7 @@ impl InputInjector for WindowsInputInjector {
                 if !pressed {
                     flags |= KEYEVENTF_KEYUP;
                 }
-                
+
                 let input = INPUT {
                     r#type: INPUT_KEYBOARD,
                     Anonymous: INPUT_0 {

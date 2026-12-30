@@ -1,5 +1,5 @@
 [workspace]
-resolver = "2"
+resolver = "3"
 members = [
     "crates/rd-core",
     "crates/rd-codec",
@@ -21,7 +21,7 @@ repository = "https://github.com/faker6996/remote_app"
 
 [workspace.dependencies]
 # Async runtime
-tokio = { version = "1.40", features = ["full"] }
+tokio = { version = "1.40", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 async-trait = "0.1"
 
 # Serialization

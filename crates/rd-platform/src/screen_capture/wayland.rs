@@ -1,6 +1,6 @@
-use async_trait::async_trait;
 use ashpd::desktop::screencast::{CursorMode, Screencast, SourceType};
 use ashpd::desktop::PersistMode;
+use async_trait::async_trait;
 use pipewire as pw;
 use pw::properties::properties;
 use rd_core::domain::{
@@ -39,12 +39,7 @@ impl WaylandScreenCapture {
             }
         });
 
-        Ok(Self {
-            sequence: 0,
-            display_id: 0,
-            latest_frame,
-            portal_ready,
-        })
+        Ok(Self { sequence: 0, display_id: 0, latest_frame, portal_ready })
     }
 }
 
@@ -60,7 +55,7 @@ async fn run_portal_pipewire_capture(
     proxy
         .select_sources(
             &session,
-            CursorMode::Metadata,
+            CursorMode::Embedded,
             SourceType::Monitor | SourceType::Window,
             false,
             None,
@@ -122,10 +117,7 @@ fn run_pipewire_loop(
         height: u32,
     }
 
-    let state = Arc::new(StdMutex::new(StreamState {
-        width: 1920,
-        height: 1080,
-    }));
+    let state = Arc::new(StdMutex::new(StreamState { width: 1920, height: 1080 }));
 
     let state_for_process = state.clone();
     let latest_frame_for_cb = latest_frame.clone();
@@ -200,12 +192,8 @@ impl ScreenCapture for WaylandScreenCapture {
         // Otherwise show that we are waiting for permission
         self.sequence += 1;
         (frame.width, frame.height, frame.format) = (1920, 1080, PixelFormat::Bgra);
-        frame.data = generate_portal_slate(
-            frame.width,
-            frame.height,
-            self.sequence,
-            self.portal_ready.load(Ordering::Relaxed),
-        );
+        frame.data =
+            generate_portal_slate(frame.width, frame.height, self.sequence, self.portal_ready.load(Ordering::Relaxed));
         Ok(())
     }
 

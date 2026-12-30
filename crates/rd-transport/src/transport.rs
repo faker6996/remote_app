@@ -163,7 +163,13 @@ impl HostListener {
                         rx.expect("just created")
                     });
                     info!("Received offer from {}", peer_id);
-                    return Ok(Offer { remote: peer_id, sdp, ice_servers, signals: self.signaling.sender(), candidates });
+                    return Ok(Offer {
+                        remote: peer_id,
+                        sdp,
+                        ice_servers,
+                        signals: self.signaling.sender(),
+                        candidates,
+                    });
                 }
                 Ok(SignalMessage::IceCandidate { peer_id, candidate, sdp_mid, sdp_mline_index }) => {
                     let init = candidate_init(candidate, sdp_mid, sdp_mline_index);
@@ -274,7 +280,10 @@ async fn send_offer(
     send_local_candidates(pc, signaling.sender(), remote);
     let offer = pc.create_offer(None).await?;
     pc.set_local_description(offer.clone()).await?;
-    signaling.sender().send(SignalMessage::Offer { peer_id: remote.to_string(), sdp: offer.sdp, ice_servers: Vec::new() }).await?;
+    signaling
+        .sender()
+        .send(SignalMessage::Offer { peer_id: remote.to_string(), sdp: offer.sdp, ice_servers: Vec::new() })
+        .await?;
     info!("Sent offer to {}, waiting for answer...", remote);
 
     let mut early = Vec::new();
@@ -327,12 +336,14 @@ fn send_local_candidates(pc: &RTCPeerConnection, signaling: SignalSender, remote
         let peer_id = remote.clone();
         Box::pin(async move {
             if let Some(Ok(json)) = candidate.map(|c| c.to_json()) {
-                let _ = signaling.send(SignalMessage::IceCandidate {
-                    peer_id,
-                    candidate: json.candidate,
-                    sdp_mid: json.sdp_mid,
-                    sdp_mline_index: json.sdp_mline_index,
-                }).await;
+                let _ = signaling
+                    .send(SignalMessage::IceCandidate {
+                        peer_id,
+                        candidate: json.candidate,
+                        sdp_mid: json.sdp_mid,
+                        sdp_mline_index: json.sdp_mline_index,
+                    })
+                    .await;
             }
         })
     }));
@@ -407,12 +418,8 @@ async fn channel_binding(pc: &RTCPeerConnection, role: Role) -> Result<[u8; 32],
     if certificate.is_empty() {
         anyhow::bail!("no remote certificate");
     }
-    let remote = Sha256::digest(&certificate)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect::<Vec<_>>()
-        .join(":");
-    
+    let remote = Sha256::digest(&certificate).iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(":");
+
     let (caller, callee) = match role {
         Role::Caller => (local, remote),
         Role::Callee => (remote, local),

@@ -1,0 +1,93 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  style:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: dtolnay/rust-toolchain@8cab4547655b62d0ed0d7dbbfdf65b310593c75c # 1.92
+        with:
+          components: rustfmt
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: rd-desktop/package-lock.json
+      - run: cargo fmt --all --check
+      - run: cargo fmt --check
+        working-directory: rd-desktop/src-tauri
+      - run: npm ci
+        working-directory: rd-desktop
+      - run: npm run build
+        working-directory: rd-desktop
+      - run: npm audit
+        working-directory: rd-desktop
+      - run: shellcheck scripts/*.sh
+
+  # Vulnerabilities, licences and sources of all dependencies
+  dependencies:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        manifest: [Cargo.toml, rd-desktop/src-tauri/Cargo.toml]
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
+        with:
+          manifest-path: ${{ matrix.manifest }}
+          arguments: --config deny.toml
+
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Install libraries
+        if: runner.os == 'Linux'
+        run: scripts/setup.sh --packages-only
+      - uses: dtolnay/rust-toolchain@8cab4547655b62d0ed0d7dbbfdf65b310593c75c # 1.92
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: |
+            .
+            rd-desktop/src-tauri
+      # Tauri embeds the built page and does not compile without it
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: rd-desktop/package-lock.json
+      - run: npm ci && npm run build
+        working-directory: rd-desktop
+        shell: bash
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      - name: Test screen capture on X11
+        if: runner.os == 'Linux'
+        run: xvfb-run -s '-screen 0 1280x800x24' cargo test -p rd-platform --locked -- --ignored linux
+      - run: cargo clippy --all-targets --locked -- -D warnings
+        working-directory: rd-desktop/src-tauri
+      - run: cargo test --locked
+        working-directory: rd-desktop/src-tauri

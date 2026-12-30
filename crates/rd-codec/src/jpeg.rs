@@ -12,12 +12,7 @@ pub fn encode_frame(frame: &ScreenFrame, quality: u8) -> Result<Vec<u8>, CodecEr
 }
 
 /// Encode one part of the frame. `scratch` is a buffer to reuse between calls.
-pub fn encode_tile(
-    frame: &ScreenFrame,
-    tile: Rect,
-    quality: u8,
-    scratch: &mut Vec<u8>,
-) -> Result<Vec<u8>, CodecError> {
+pub fn encode_tile(frame: &ScreenFrame, tile: Rect, quality: u8, scratch: &mut Vec<u8>) -> Result<Vec<u8>, CodecError> {
     if !frame.is_valid() || tile.x + tile.width > frame.width || tile.y + tile.height > frame.height {
         return Err(CodecError::EncodingFailed("invalid tile".into()));
     }

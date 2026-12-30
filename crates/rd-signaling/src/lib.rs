@@ -15,6 +15,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::{
+    body::Bytes,
     extract::{
         ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade},
         ConnectInfo, State,
@@ -135,7 +136,9 @@ async fn ws_handler(
 
 /// The proxy adds the address it sees at the end; everything before it comes from the client
 fn client_ip(peer: IpAddr, headers: &HeaderMap, trust_proxy: bool) -> IpAddr {
-    let forwarded = || headers.get_all("x-forwarded-for").iter().last()?.to_str().ok()?.rsplit(',').next()?.trim().parse().ok();
+    let forwarded = || {
+        headers.get_all("x-forwarded-for").iter().next_back()?.to_str().ok()?.rsplit(',').next()?.trim().parse().ok()
+    };
     trust_proxy.then(forwarded).flatten().unwrap_or(peer)
 }
 
@@ -181,7 +184,7 @@ async fn handle_socket(mut socket: WebSocket, state: AppState, admission: Admiss
             msg = rx.recv() => msg,
 
             _ = ping.tick() => {
-                if last_seen.elapsed() > PEER_TIMEOUT || socket.send(Message::Ping(Vec::new())).await.is_err() {
+                if last_seen.elapsed() > PEER_TIMEOUT || socket.send(Message::Ping(Bytes::new())).await.is_err() {
                     break None;
                 }
                 // Stop serving a connection whose ID was reclaimed by a newer one
@@ -197,7 +200,7 @@ async fn handle_socket(mut socket: WebSocket, state: AppState, admission: Admiss
 
         if let Some(signal) = outgoing {
             let Ok(text) = serde_json::to_string(&signal) else { continue };
-            if socket.send(Message::Text(text)).await.is_err() {
+            if socket.send(Message::Text(text.into())).await.is_err() {
                 break None;
             }
         }

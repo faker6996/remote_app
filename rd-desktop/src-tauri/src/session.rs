@@ -190,11 +190,7 @@ fn share_clipboard(app: &App, session: &Arc<Session>) {
     });
 }
 
-async fn receive_control(
-    app: App,
-    session: Arc<Session>,
-    control: mpsc::Sender<ProtocolMessage>,
-) -> Option<End> {
+async fn receive_control(app: App, session: Arc<Session>, control: mpsc::Sender<ProtocolMessage>) -> Option<End> {
     while let Some(message) = session.recv(Channel::Control).await {
         match message {
             ProtocolMessage::Ping { nonce } => {

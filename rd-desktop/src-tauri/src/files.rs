@@ -91,11 +91,7 @@ pub struct FileTransfers {
 
 impl FileTransfers {
     pub fn new(dir: PathBuf) -> Self {
-        Self {
-            dir,
-            incoming: Mutex::new(HashMap::new()),
-            outgoing: Mutex::new(HashMap::new()),
-        }
+        Self { dir, incoming: Mutex::new(HashMap::new()), outgoing: Mutex::new(HashMap::new()) }
     }
 
     // --- Receiving ---------------------------------------------------------
@@ -117,10 +113,7 @@ impl FileTransfers {
         if incoming.len() >= MAX_INCOMING {
             return Err("too many pending transfers".into());
         }
-        incoming.insert(
-            id.to_string(),
-            Incoming { file_name: file_name.clone(), size, part: None },
-        );
+        incoming.insert(id.to_string(), Incoming { file_name: file_name.clone(), size, part: None });
         Ok(file_name)
     }
 
@@ -170,10 +163,7 @@ impl FileTransfers {
             return Ok(None);
         };
         let file_name = entry.file_name.clone();
-        finish(&self.dir, entry)
-            .await
-            .map(Some)
-            .map_err(|reason| Failure { file_name, reason })
+        finish(&self.dir, entry).await.map(Some).map_err(|reason| Failure { file_name, reason })
     }
 
     // --- Sending -----------------------------------------------------------
@@ -316,9 +306,8 @@ async fn finish(dir: &Path, mut entry: Incoming) -> Result<SavedFile, String> {
     part.file.flush().await.map_err(|e| format!("write failed: {e}"))?;
 
     // Reserve a free name first, then replace our own empty placeholder with the data.
-    let (placeholder, path) = create_unique(dir, &entry.file_name)
-        .await
-        .map_err(|e| format!("cannot create file: {e}"))?;
+    let (placeholder, path) =
+        create_unique(dir, &entry.file_name).await.map_err(|e| format!("cannot create file: {e}"))?;
     drop(placeholder);
     if let Err(e) = tokio::fs::rename(&part.path, &path).await {
         let _ = tokio::fs::remove_file(&path).await;
@@ -326,9 +315,7 @@ async fn finish(dir: &Path, mut entry: Incoming) -> Result<SavedFile, String> {
     }
     part.finished = true;
 
-    let file_name = path
-        .file_name()
-        .map_or(entry.file_name, |n| n.to_string_lossy().into_owned());
+    let file_name = path.file_name().map_or(entry.file_name, |n| n.to_string_lossy().into_owned());
     Ok(SavedFile { file_name, path, size: entry.size })
 }
 
@@ -423,10 +410,8 @@ mod tests {
             Self(dir)
         }
         fn names(&self) -> Vec<String> {
-            let mut v: Vec<_> = std::fs::read_dir(&self.0)
-                .unwrap()
-                .map(|e| e.unwrap().file_name().into_string().unwrap())
-                .collect();
+            let mut v: Vec<_> =
+                std::fs::read_dir(&self.0).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
             v.sort();
             v
         }

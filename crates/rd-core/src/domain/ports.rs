@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 
 use super::error::{CaptureError, InjectionError, TransportError};
-use super::models::{DisplayInfo, InputEvent, ScreenFrame};
+use super::models::{Cursor, DisplayInfo, InputEvent, ScreenFrame};
 use super::protocol::ProtocolMessage;
 
 /// Captures the screen
@@ -13,6 +13,11 @@ pub trait ScreenCapture: Send + Sync {
     async fn get_displays(&self) -> Result<Vec<DisplayInfo>, CaptureError>;
 
     async fn set_target_display(&mut self, display_id: u32) -> Result<(), CaptureError>;
+
+    /// The mouse pointer. `None` if it is part of the picture or not known.
+    fn cursor(&mut self) -> Option<Cursor> {
+        None
+    }
 }
 
 /// Injects input events into the operating system

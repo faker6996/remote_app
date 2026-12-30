@@ -20,7 +20,7 @@ pub use self::wayland::WaylandScreenCapture;
 #[cfg(target_os = "macos")]
 pub use self::macos::MacOSScreenCapture;
 
-use rd_core::domain::{ports::ScreenCapture, error::CaptureError};
+use rd_core::domain::{error::CaptureError, ports::ScreenCapture};
 
 /// Create a platform-specific screen capture implementation
 pub fn create_screen_capture() -> Result<Box<dyn ScreenCapture>, CaptureError> {
@@ -28,7 +28,7 @@ pub fn create_screen_capture() -> Result<Box<dyn ScreenCapture>, CaptureError> {
     {
         Ok(Box::new(WindowsScreenCapture::new()?))
     }
-    
+
     #[cfg(target_os = "linux")]
     {
         if crate::wayland::is_wayland() {
@@ -42,12 +42,12 @@ pub fn create_screen_capture() -> Result<Box<dyn ScreenCapture>, CaptureError> {
         }
         Ok(Box::new(LinuxScreenCapture::new()?))
     }
-    
+
     #[cfg(target_os = "macos")]
     {
         Ok(Box::new(MacOSScreenCapture::new()?))
     }
-    
+
     #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
     {
         Err(CaptureError::UnsupportedPlatform)

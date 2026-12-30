@@ -33,10 +33,10 @@ pub fn to_windows(key: u32) -> Option<WindowsKey> {
         119 => Some(WindowsKey { vk: 0x13, scan: 0x45, extended: false }), // Pause
         // evdev reuses the PC scan codes for the main block, F1-F12 and the numpad
         1..=83 | 86..=88 => scan(key as u16),
-        89 => scan(0x73),  // IntlRo
-        117 => scan(0x59), // NumpadEqual
-        121 => scan(0x7E), // NumpadComma
-        124 => scan(0x7D), // IntlYen
+        89 => scan(0x73),      // IntlRo
+        117 => scan(0x59),     // NumpadEqual
+        121 => scan(0x7E),     // NumpadComma
+        124 => scan(0x7D),     // IntlYen
         96 => extended(0x1C),  // NumpadEnter
         97 => extended(0x1D),  // ControlRight
         98 => extended(0x35),  // NumpadDivide
@@ -61,32 +61,115 @@ pub fn to_windows(key: u32) -> Option<WindowsKey> {
 /// macOS virtual key codes (`kVK_*` in Carbon's `Events.h`).
 pub fn to_macos(key: u32) -> Option<u16> {
     Some(match key {
-        1 => 53,                                                        // Escape
-        2 => 18, 3 => 19, 4 => 20, 5 => 21, 6 => 23,                    // 1-5
-        7 => 22, 8 => 26, 9 => 28, 10 => 25, 11 => 29,                  // 6-0
-        12 => 27, 13 => 24, 14 => 51, 15 => 48,                         // - = Backspace Tab
-        16 => 12, 17 => 13, 18 => 14, 19 => 15, 20 => 17,               // QWERT
-        21 => 16, 22 => 32, 23 => 34, 24 => 31, 25 => 35,               // YUIOP
-        26 => 33, 27 => 30, 28 => 36, 29 => 59,                         // [ ] Enter ControlLeft
-        30 => 0, 31 => 1, 32 => 2, 33 => 3, 34 => 5,                    // ASDFG
-        35 => 4, 36 => 38, 37 => 40, 38 => 37,                          // HJKL
-        39 => 41, 40 => 39, 41 => 50, 42 => 56, 43 => 42,               // ; ' ` ShiftLeft \
-        44 => 6, 45 => 7, 46 => 8, 47 => 9, 48 => 11, 49 => 45, 50 => 46, // ZXCVBNM
-        51 => 43, 52 => 47, 53 => 44, 54 => 60,                         // , . / ShiftRight
-        55 => 67, 56 => 58, 57 => 49, 58 => 57,                         // Numpad* AltLeft Space CapsLock
-        59 => 122, 60 => 120, 61 => 99, 62 => 118, 63 => 96,            // F1-F5
-        64 => 97, 65 => 98, 66 => 100, 67 => 101, 68 => 109,            // F6-F10
-        87 => 103, 88 => 111,                                           // F11 F12
-        69 => 71, 70 => 107,                                            // NumLock=Clear ScrollLock=F14
-        71 => 89, 72 => 91, 73 => 92, 74 => 78,                         // Numpad 7 8 9 -
-        75 => 86, 76 => 87, 77 => 88, 78 => 69,                         // Numpad 4 5 6 +
-        79 => 83, 80 => 84, 81 => 85, 82 => 82, 83 => 65,               // Numpad 1 2 3 0 .
-        96 => 76, 98 => 75, 117 => 81, 121 => 95,                       // Numpad Enter / = ,
-        86 => 10, 89 => 94, 124 => 93,                                  // IntlBackslash IntlRo IntlYen
-        97 => 62, 100 => 61, 125 => 55, 126 => 54, 127 => 110,          // right modifiers, Meta, ContextMenu
-        99 => 105, 119 => 113, 110 => 114,                              // PrintScreen=F13 Pause=F15 Insert=Help
-        102 => 115, 107 => 119, 104 => 116, 109 => 121, 111 => 117,     // Home End PageUp PageDown Delete
-        103 => 126, 105 => 123, 106 => 124, 108 => 125,                 // arrows
+        1 => 53, // Escape
+        2 => 18,
+        3 => 19,
+        4 => 20,
+        5 => 21,
+        6 => 23, // 1-5
+        7 => 22,
+        8 => 26,
+        9 => 28,
+        10 => 25,
+        11 => 29, // 6-0
+        12 => 27,
+        13 => 24,
+        14 => 51,
+        15 => 48, // - = Backspace Tab
+        16 => 12,
+        17 => 13,
+        18 => 14,
+        19 => 15,
+        20 => 17, // QWERT
+        21 => 16,
+        22 => 32,
+        23 => 34,
+        24 => 31,
+        25 => 35, // YUIOP
+        26 => 33,
+        27 => 30,
+        28 => 36,
+        29 => 59, // [ ] Enter ControlLeft
+        30 => 0,
+        31 => 1,
+        32 => 2,
+        33 => 3,
+        34 => 5, // ASDFG
+        35 => 4,
+        36 => 38,
+        37 => 40,
+        38 => 37, // HJKL
+        39 => 41,
+        40 => 39,
+        41 => 50,
+        42 => 56,
+        43 => 42, // ; ' ` ShiftLeft \
+        44 => 6,
+        45 => 7,
+        46 => 8,
+        47 => 9,
+        48 => 11,
+        49 => 45,
+        50 => 46, // ZXCVBNM
+        51 => 43,
+        52 => 47,
+        53 => 44,
+        54 => 60, // , . / ShiftRight
+        55 => 67,
+        56 => 58,
+        57 => 49,
+        58 => 57, // Numpad* AltLeft Space CapsLock
+        59 => 122,
+        60 => 120,
+        61 => 99,
+        62 => 118,
+        63 => 96, // F1-F5
+        64 => 97,
+        65 => 98,
+        66 => 100,
+        67 => 101,
+        68 => 109, // F6-F10
+        87 => 103,
+        88 => 111, // F11 F12
+        69 => 71,
+        70 => 107, // NumLock=Clear ScrollLock=F14
+        71 => 89,
+        72 => 91,
+        73 => 92,
+        74 => 78, // Numpad 7 8 9 -
+        75 => 86,
+        76 => 87,
+        77 => 88,
+        78 => 69, // Numpad 4 5 6 +
+        79 => 83,
+        80 => 84,
+        81 => 85,
+        82 => 82,
+        83 => 65, // Numpad 1 2 3 0 .
+        96 => 76,
+        98 => 75,
+        117 => 81,
+        121 => 95, // Numpad Enter / = ,
+        86 => 10,
+        89 => 94,
+        124 => 93, // IntlBackslash IntlRo IntlYen
+        97 => 62,
+        100 => 61,
+        125 => 55,
+        126 => 54,
+        127 => 110, // right modifiers, Meta, ContextMenu
+        99 => 105,
+        119 => 113,
+        110 => 114, // PrintScreen=F13 Pause=F15 Insert=Help
+        102 => 115,
+        107 => 119,
+        104 => 116,
+        109 => 121,
+        111 => 117, // Home End PageUp PageDown Delete
+        103 => 126,
+        105 => 123,
+        106 => 124,
+        108 => 125, // arrows
         _ => return None,
     })
 }
@@ -106,10 +189,8 @@ mod tests {
         let count = viewer_keys().count();
         assert_eq!(viewer_keys().map(|k| to_x11(k).unwrap()).collect::<HashSet<_>>().len(), count);
         assert_eq!(viewer_keys().map(|k| to_macos(k).unwrap()).collect::<HashSet<_>>().len(), count);
-        let windows: HashSet<_> = viewer_keys()
-            .map(|k| to_windows(k).unwrap())
-            .map(|k| (k.vk, k.scan, k.extended))
-            .collect();
+        let windows: HashSet<_> =
+            viewer_keys().map(|k| to_windows(k).unwrap()).map(|k| (k.vk, k.scan, k.extended)).collect();
         assert_eq!(windows.len(), count);
     }
 

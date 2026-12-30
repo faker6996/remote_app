@@ -1,12 +1,12 @@
-use async_trait::async_trait;
+use super::scroll;
 use ashpd::desktop::remote_desktop::{DeviceType, KeyState, RemoteDesktop};
 use ashpd::desktop::PersistMode;
+use async_trait::async_trait;
 use rd_core::domain::{
     error::InjectionError,
     models::{InputEvent, MouseButton},
     ports::InputInjector,
 };
-use super::scroll;
 use tokio::sync::mpsc;
 use tracing::{error, info, warn};
 
@@ -48,12 +48,7 @@ impl WaylandInputInjector {
             };
 
             if let Err(e) = proxy
-                .select_devices(
-                    &session,
-                    DeviceType::Keyboard | DeviceType::Pointer,
-                    None,
-                    PersistMode::DoNot,
-                )
+                .select_devices(&session, DeviceType::Keyboard | DeviceType::Pointer, None, PersistMode::DoNot)
                 .await
             {
                 error!("Failed to select devices on RemoteDesktop portal: {}", e);
@@ -90,11 +85,7 @@ impl WaylandInputInjector {
                     }
                     InputEvent::MouseButton { button, pressed } => {
                         let btn_code = to_evdev_button(button);
-                        let state = if pressed {
-                            KeyState::Pressed
-                        } else {
-                            KeyState::Released
-                        };
+                        let state = if pressed { KeyState::Pressed } else { KeyState::Released };
                         let _ = proxy.notify_pointer_button(&session, btn_code, state).await;
                     }
                     InputEvent::MouseScroll { delta_x, delta_y } => {
@@ -107,11 +98,7 @@ impl WaylandInputInjector {
                     InputEvent::KeyPress { key, pressed } => {
                         // The portal takes evdev codes, as sent by the viewer
                         let Ok(code) = i32::try_from(key.0) else { continue };
-                        let state = if pressed {
-                            KeyState::Pressed
-                        } else {
-                            KeyState::Released
-                        };
+                        let state = if pressed { KeyState::Pressed } else { KeyState::Released };
                         let _ = proxy.notify_keyboard_keycode(&session, code, state).await;
                     }
                 }
@@ -125,9 +112,6 @@ impl WaylandInputInjector {
 #[async_trait]
 impl InputInjector for WaylandInputInjector {
     async fn inject(&mut self, event: InputEvent) -> Result<(), InjectionError> {
-        self.tx
-            .send(event)
-            .await
-            .map_err(|e| InjectionError::InjectionFailed(e.to_string()))
+        self.tx.send(event).await.map_err(|e| InjectionError::InjectionFailed(e.to_string()))
     }
 }

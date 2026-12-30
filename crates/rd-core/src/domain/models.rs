@@ -100,3 +100,40 @@ pub enum MouseButton {
 /// Physical key as a Linux evdev code (`KEY_*`). Hosts translate it to their own codes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeyCode(pub u32);
+
+/// What the mouse pointer looks like
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CursorShape {
+    pub width: u16,
+    pub height: u16,
+    /// The pixel that points at things
+    pub hot_x: u16,
+    pub hot_y: u16,
+    /// Not premultiplied. Empty if the pointer is hidden.
+    #[serde(with = "super::bytes")]
+    pub rgba: Vec<u8>,
+}
+
+impl CursorShape {
+    /// Browsers ignore larger ones
+    pub const MAX_SIZE: u16 = 128;
+
+    pub fn is_valid(&self) -> bool {
+        self.rgba.is_empty()
+            || (self.width <= Self::MAX_SIZE
+                && self.height <= Self::MAX_SIZE
+                && self.hot_x < self.width
+                && self.hot_y < self.height
+                && self.rgba.len() == usize::from(self.width) * usize::from(self.height) * 4)
+    }
+}
+
+/// The mouse pointer, for systems that leave it out of the captured picture
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cursor {
+    /// In pixels of the captured monitor; may be outside
+    pub x: i32,
+    pub y: i32,
+    /// Only if it changed since the last call
+    pub shape: Option<CursorShape>,
+}

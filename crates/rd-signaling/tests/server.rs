@@ -25,7 +25,7 @@ impl Client {
     }
 
     async fn send(&mut self, msg: SignalMessage) {
-        let _ = self.0.send(Message::Text(serde_json::to_string(&msg).unwrap())).await;
+        let _ = self.0.send(Message::Text(serde_json::to_string(&msg).unwrap().into())).await;
     }
 
     /// `None` once the server closed the connection

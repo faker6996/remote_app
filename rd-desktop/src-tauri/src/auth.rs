@@ -19,9 +19,9 @@ use hmac::{Hmac, Mac};
 use opaque_ke::argon2::Argon2;
 use opaque_ke::rand::{rngs::OsRng, RngCore};
 use opaque_ke::{
-    CipherSuite, ClientLogin, ClientLoginFinishParameters, ClientRegistration,
-    ClientRegistrationFinishParameters, CredentialFinalization, CredentialRequest,
-    CredentialResponse, ServerLogin, ServerLoginParameters, ServerRegistration, ServerSetup,
+    CipherSuite, ClientLogin, ClientLoginFinishParameters, ClientRegistration, ClientRegistrationFinishParameters,
+    CredentialFinalization, CredentialRequest, CredentialResponse, ServerLogin, ServerLoginParameters,
+    ServerRegistration, ServerSetup,
 };
 use rd_core::{ProtocolMessage, SessionPermissions, Transport, PROTOCOL_VERSION};
 use sha2::{Digest, Sha256};
@@ -61,12 +61,7 @@ impl PasswordVerifier {
         let server = ServerRegistration::<Suite>::start(&setup, client.message, CREDENTIAL_ID).map_err(err)?;
         let upload = client
             .state
-            .finish(
-                &mut OsRng,
-                password.as_bytes(),
-                server.message,
-                ClientRegistrationFinishParameters::default(),
-            )
+            .finish(&mut OsRng, password.as_bytes(), server.message, ClientRegistrationFinishParameters::default())
             .map_err(err)?;
         Ok(Self { setup, registration: ServerRegistration::finish(upload.message) })
     }
@@ -241,9 +236,9 @@ async fn host_handshake<T: Transport>(
         _ if policy.busy => Err(BUSY.into()),
         ProtocolMessage::PasswordStart { message } => {
             let verifier = policy.verifier.ok_or("Password access is not enabled on the other device")?;
-            lock(policy.throttle).begin(Instant::now()).map_err(|wait| {
-                format!("Too many password attempts. Try again in {} seconds", wait.as_secs() + 1)
-            })?;
+            lock(policy.throttle)
+                .begin(Instant::now())
+                .map_err(|wait| format!("Too many password attempts. Try again in {} seconds", wait.as_secs() + 1))?;
             let (state, challenge) = verifier.start(&message, binding).ok_or("Invalid password request")?;
             send(transport, ProtocolMessage::PasswordChallenge { message: challenge }).await?;
 
@@ -437,9 +432,7 @@ pub mod storage {
     }
 
     pub fn save(verifier: &PasswordVerifier) -> Result<(), String> {
-        keyring::Entry::new(SERVICE, USER)
-            .and_then(|e| e.set_secret(&verifier.to_bytes()))
-            .map_err(|e| e.to_string())
+        keyring::Entry::new(SERVICE, USER).and_then(|e| e.set_secret(&verifier.to_bytes())).map_err(|e| e.to_string())
     }
 
     pub fn delete() -> Result<(), String> {
@@ -511,8 +504,7 @@ mod tests {
             }
             result
         };
-        let viewer_side =
-            authenticate_to_host(&mut viewer, &viewer_binding, credentials, |code| shown = Some(code));
+        let viewer_side = authenticate_to_host(&mut viewer, &viewer_binding, credentials, |code| shown = Some(code));
         let (h, v) = tokio::join!(host_side, viewer_side);
         (h, v, shown)
     }
@@ -539,7 +531,8 @@ mod tests {
     #[tokio::test]
     async fn correct_password_fails_when_intercepted() {
         // Different certificates on the two legs give the two ends different bindings
-        let (h, v, _) = run(password("correct horse"), policy(Some(VERIFIER.clone()), &Mutex::default()), [8; 32]).await;
+        let (h, v, _) =
+            run(password("correct horse"), policy(Some(VERIFIER.clone()), &Mutex::default()), [8; 32]).await;
         assert!(h.is_err() && v.is_err());
     }
 
@@ -633,7 +626,9 @@ mod tests {
             let (mut host, mut viewer) = pipe();
             hello(&mut viewer).await;
             viewer.send(first).await.unwrap();
-            assert!(authenticate_viewer(&mut host, &BINDING, policy(Some(VERIFIER.clone()), &Mutex::default())).await.is_err());
+            assert!(authenticate_viewer(&mut host, &BINDING, policy(Some(VERIFIER.clone()), &Mutex::default()))
+                .await
+                .is_err());
             assert!(matches!(viewer.receive().await, Ok(ProtocolMessage::Hello { .. })));
             assert!(matches!(viewer.receive().await, Ok(ProtocolMessage::SessionEnd { .. })));
         }

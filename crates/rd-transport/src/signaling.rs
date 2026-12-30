@@ -23,7 +23,10 @@ const SERVER_TIMEOUT: Duration = Duration::from_secs(60);
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum SignalMessage {
-    Register { peer_id: String, token: String },
+    Register {
+        peer_id: String,
+        token: String,
+    },
     Offer {
         peer_id: String,
         sdp: String,
@@ -31,9 +34,12 @@ pub enum SignalMessage {
         #[serde(default)]
         ice_servers: Vec<IceServer>,
     },
-    Answer { peer_id: String, sdp: String },
-    IceCandidate { 
-        peer_id: String, 
+    Answer {
+        peer_id: String,
+        sdp: String,
+    },
+    IceCandidate {
+        peer_id: String,
         candidate: String,
         sdp_mid: Option<String>,
         sdp_mline_index: Option<u16>,
@@ -121,17 +127,17 @@ impl SignalingClient {
         let url = Url::parse(&format!("{}/ws", signaling_url.trim_end_matches('/')))
             .map_err(|e| ConnectError::ServerUnreachable(e.to_string()))?;
         info!("Connecting to signaling server: {}", url);
-        
-        let (ws_stream, _) = timeout(CONNECT_TIMEOUT, connect_async(url))
+
+        let (ws_stream, _) = timeout(CONNECT_TIMEOUT, connect_async(url.as_str()))
             .await
             .map_err(|_| ConnectError::ServerUnreachable("timed out".into()))?
             .map_err(|e| ConnectError::ServerUnreachable(e.to_string()))?;
         let (mut ws_tx, mut ws_rx) = ws_stream.split();
-        
+
         // Channels for message passing
         let (outgoing_tx, mut outgoing_rx) = mpsc::channel::<SignalMessage>(64);
         let (incoming_tx, incoming_rx) = mpsc::channel::<SignalMessage>(64);
-        
+
         // Spawn task to handle WebSocket I/O
         let io = tokio::spawn(async move {
             loop {
@@ -139,12 +145,12 @@ impl SignalingClient {
                     // Forward outgoing messages to WebSocket
                     Some(msg) = outgoing_rx.recv() => {
                         if let Ok(json) = serde_json::to_string(&msg) {
-                            if ws_tx.send(Message::Text(json)).await.is_err() {
+                            if ws_tx.send(Message::Text(json.into())).await.is_err() {
                                 break;
                             }
                         }
                     }
-                    
+
                     // Receive from WebSocket and forward. Pings are answered by the library.
                     msg = timeout(SERVER_TIMEOUT, ws_rx.next()) => {
                         match msg {
@@ -172,18 +178,11 @@ impl SignalingClient {
             }
             warn!("Signaling connection closed");
         });
-        
-        let mut client = Self {
-            tx: SignalSender(outgoing_tx),
-            rx: incoming_rx,
-            ice_servers: Vec::new(),
-            _io: AbortOnDrop(io),
-        };
-        client.tx.send(SignalMessage::Register {
-            peer_id: peer_id.to_string(),
-            token: token.to_string(),
-        }).await?;
-        
+
+        let mut client =
+            Self { tx: SignalSender(outgoing_tx), rx: incoming_rx, ice_servers: Vec::new(), _io: AbortOnDrop(io) };
+        client.tx.send(SignalMessage::Register { peer_id: peer_id.to_string(), token: token.to_string() }).await?;
+
         match timeout(CONNECT_TIMEOUT, client.recv()).await {
             Ok(Ok(SignalMessage::Registered { ice_servers, .. })) => {
                 client.ice_servers = ice_servers;
@@ -194,16 +193,16 @@ impl SignalingClient {
             Err(_) => Err(ConnectError::ServerUnreachable("timed out".into())),
         }
     }
-    
+
     /// Servers for a connection made right after registering
     pub fn ice_servers(&self) -> &[IceServer] {
         &self.ice_servers
     }
-    
+
     pub fn sender(&self) -> SignalSender {
         self.tx.clone()
     }
-    
+
     /// Receive next signal message. Errors from the server are returned as errors.
     pub async fn recv(&mut self) -> Result<SignalMessage, ConnectError> {
         match self.rx.recv().await {

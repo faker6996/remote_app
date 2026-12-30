@@ -1,0 +1,82 @@
+# Builds the installers. They are not signed yet, so Windows and macOS warn before opening them.
+# On a tag they are attached to a draft release, for someone to check and publish.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  installers:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            bundles: deb,rpm,appimage
+          - os: windows-latest
+            bundles: msi,nsis
+          - os: macos-latest
+            bundles: dmg
+            target: universal-apple-darwin
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Install libraries
+        if: runner.os == 'Linux'
+        run: scripts/setup.sh --packages-only
+      - uses: dtolnay/rust-toolchain@8cab4547655b62d0ed0d7dbbfdf65b310593c75c # 1.92
+        with:
+          targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 22
+      - run: npm ci
+        working-directory: rd-desktop
+      - name: Build
+        working-directory: rd-desktop
+        shell: bash
+        env:
+          # The server that new installations use, such as wss://rd.example.com
+          VITE_SIGNALING_URL: ${{ vars.SIGNALING_URL }}
+          TARGET: ${{ matrix.target }}
+          BUNDLES: ${{ matrix.bundles }}
+        run: |
+          if [ -z "$VITE_SIGNALING_URL" ]; then
+            echo "Set the repository variable SIGNALING_URL first" >&2
+            exit 1
+          fi
+          npx tauri build --bundles "$BUNDLES" ${TARGET:+--target "$TARGET"}
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: installers-${{ runner.os }}
+          if-no-files-found: error
+          path: |
+            rd-desktop/src-tauri/target/**/bundle/**/*.deb
+            rd-desktop/src-tauri/target/**/bundle/**/*.rpm
+            rd-desktop/src-tauri/target/**/bundle/**/*.AppImage
+            rd-desktop/src-tauri/target/**/bundle/**/*.msi
+            rd-desktop/src-tauri/target/**/bundle/**/*-setup.exe
+            rd-desktop/src-tauri/target/**/bundle/**/*.dmg
+
+  draft:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: installers
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh run download "$GITHUB_RUN_ID" --dir files
+          cd files
+          find . -type f -exec mv -t . {} +
+          sha256sum -- *.* > SHA256SUMS
+          gh release create "$TAG" --draft --verify-tag --title "$TAG" --generate-notes -- *.* SHA256SUMS

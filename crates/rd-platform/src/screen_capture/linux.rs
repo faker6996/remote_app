@@ -2,11 +2,12 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use memmap2::MmapMut;
-use rd_core::{CaptureError, DisplayInfo, PixelFormat, ScreenCapture, ScreenFrame};
+use rd_core::{CaptureError, Cursor, CursorShape, DisplayInfo, PixelFormat, ScreenCapture, ScreenFrame};
 use tracing::{debug, info};
 use x11rb::connection::Connection;
 use x11rb::protocol::randr::ConnectionExt as _;
 use x11rb::protocol::shm::ConnectionExt as _;
+use x11rb::protocol::xfixes::{ConnectionExt as _, GetCursorImageReply};
 use x11rb::protocol::xproto::{ConnectionExt as _, ImageFormat, Window};
 use x11rb::rust_connection::RustConnection;
 
@@ -22,6 +23,9 @@ pub struct LinuxScreenCapture {
     monitor: Option<DisplayInfo>,
     layout_checked: Instant,
     shm: Shm,
+    /// Serial number of the last pointer shape; `None` if there was no shape yet
+    cursor: Option<u32>,
+    has_xfixes: bool,
 }
 
 enum Shm {
@@ -40,6 +44,8 @@ impl LinuxScreenCapture {
         let (conn, screen) = x11rb::connect(None)
             .map_err(|e| CaptureError::InitializationFailed(format!("Failed to connect to X11: {e}")))?;
         let root = conn.setup().roots[screen].root;
+        // The server refuses other XFixes requests before this one
+        let version = conn.xfixes_query_version(5, 0).ok().and_then(|cookie| cookie.reply().ok());
         Ok(Self {
             conn,
             root,
@@ -47,6 +53,8 @@ impl LinuxScreenCapture {
             monitor: None,
             layout_checked: Instant::now(),
             shm: Shm::Untested,
+            cursor: None,
+            has_xfixes: version.is_some(),
         })
     }
 
@@ -202,6 +210,36 @@ impl ScreenCapture for LinuxScreenCapture {
         self.monitor = None;
         Ok(())
     }
+
+    fn cursor(&mut self) -> Option<Cursor> {
+        if !self.has_xfixes {
+            return None;
+        }
+        let image = self.conn.xfixes_get_cursor_image().ok()?.reply().ok()?;
+        let (left, top) = self.monitor.as_ref().map_or((0, 0), |m| (m.x, m.y));
+        let is_new = self.cursor.replace(image.cursor_serial) != Some(image.cursor_serial);
+        Some(Cursor {
+            x: i32::from(image.x) - left,
+            y: i32::from(image.y) - top,
+            shape: is_new.then(|| cursor_shape(&image)),
+        })
+    }
+}
+
+/// X11 has premultiplied ARGB; a hidden pointer is fully transparent
+fn cursor_shape(image: &GetCursorImageReply) -> CursorShape {
+    let mut rgba = Vec::with_capacity(image.cursor_image.len() * 4);
+    let mut visible = false;
+    for pixel in &image.cursor_image {
+        let [b, g, r, a] = pixel.to_le_bytes();
+        let straight = |c: u8| (u16::from(c) * 255 / u16::from(a).max(1)).min(255) as u8;
+        rgba.extend([straight(r), straight(g), straight(b), a]);
+        visible |= a > 0;
+    }
+    if !visible {
+        rgba.clear();
+    }
+    CursorShape { width: image.width, height: image.height, hot_x: image.xhot, hot_y: image.yhot, rgba }
 }
 
 fn failed(error: impl std::fmt::Display) -> CaptureError {
@@ -211,6 +249,19 @@ fn failed(error: impl std::fmt::Display) -> CaptureError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cursor_colours_are_converted() {
+        let image = |pixels: &[u32]| GetCursorImageReply {
+            width: pixels.len() as u16,
+            height: 1,
+            cursor_image: pixels.to_vec(),
+            ..Default::default()
+        };
+        // Half transparent red, and solid blue
+        assert_eq!(cursor_shape(&image(&[0x80800000, 0xFF0000FF])).rgba, [255, 0, 0, 128, 0, 0, 255, 255]);
+        assert!(cursor_shape(&image(&[0, 0])).rgba.is_empty());
+    }
 
     /// Needs an X server, e.g. `xvfb-run cargo test -p rd-platform -- --ignored`
     #[tokio::test]
@@ -227,6 +278,9 @@ mod tests {
         let mut frame = ScreenFrame::default();
         capture.capture_into(&mut frame).await.unwrap();
         assert!(frame.is_valid());
+        let cursor = capture.cursor().unwrap();
+        assert!(cursor.shape.unwrap().is_valid());
+        assert_eq!(capture.cursor().unwrap().shape, None, "unchanged");
         assert!(capture.set_target_display(u32::MAX).await.is_err());
         capture.set_target_display(target.id).await.unwrap();
     }

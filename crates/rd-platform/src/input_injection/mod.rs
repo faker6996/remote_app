@@ -23,7 +23,7 @@ pub use self::wayland::WaylandInputInjector;
 #[cfg(target_os = "macos")]
 pub use self::macos::MacOSInputInjector;
 
-use rd_core::domain::{ports::InputInjector, error::InjectionError};
+use rd_core::domain::{error::InjectionError, ports::InputInjector};
 
 /// Create a platform-specific input injector implementation
 pub fn create_input_injector() -> Result<Box<dyn InputInjector>, InjectionError> {
@@ -31,7 +31,7 @@ pub fn create_input_injector() -> Result<Box<dyn InputInjector>, InjectionError>
     {
         Ok(Box::new(WindowsInputInjector::new()?))
     }
-    
+
     #[cfg(target_os = "linux")]
     {
         if crate::wayland::is_wayland() {
@@ -45,12 +45,12 @@ pub fn create_input_injector() -> Result<Box<dyn InputInjector>, InjectionError>
         }
         Ok(Box::new(LinuxInputInjector::new()?))
     }
-    
+
     #[cfg(target_os = "macos")]
     {
         Ok(Box::new(MacOSInputInjector::new()?))
     }
-    
+
     #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
     {
         Err(InjectionError::UnsupportedPlatform)

@@ -1,16 +1,16 @@
-pub mod screen_capture;
-pub mod input_injection;
-pub mod clipboard;
 pub mod audio;
+pub mod clipboard;
+pub mod input_injection;
+pub mod screen_capture;
 pub mod wayland;
 
-pub use screen_capture::create_screen_capture;
-pub use input_injection::create_input_injector;
 pub use audio::{AudioCapture, AudioChunk};
 pub use clipboard::ClipboardService;
+pub use input_injection::create_input_injector;
+pub use screen_capture::create_screen_capture;
 
 // Re-export core traits
-pub use rd_core::domain::ports::{ScreenCapture, InputInjector};
+pub use rd_core::domain::ports::{InputInjector, ScreenCapture};
 
 pub fn check_system_permissions() -> (bool, bool) {
     #[cfg(target_os = "macos")]

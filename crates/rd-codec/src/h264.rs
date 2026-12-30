@@ -94,9 +94,8 @@ impl H264Encoder {
         let mut info = SBitrateInfo { iLayer: SPATIAL_LAYER_ALL, iBitrate: bitrate.min(i32::MAX as u32) as i32 };
         // SAFETY: the option takes a pointer to this struct and copies it. The encoder exists since
         // the first `encode`, which always runs before this.
-        let result = unsafe {
-            self.encoder.raw_api().set_option(ENCODER_OPTION_BITRATE, std::ptr::addr_of_mut!(info).cast())
-        };
+        let result =
+            unsafe { self.encoder.raw_api().set_option(ENCODER_OPTION_BITRATE, std::ptr::addr_of_mut!(info).cast()) };
         if result != 0 {
             tracing::warn!("H.264 encoder refused a bitrate of {} (code {})", bitrate, result);
         }

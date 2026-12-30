@@ -1,0 +1,74 @@
+# Everything a public server needs. See docs/deployment.md.
+name: remote-desktop
+
+services:
+  signaling:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    restart: unless-stopped
+    environment:
+      RD_TRUST_PROXY: "true"
+      RD_STUN_URLS: stun:${RD_DOMAIN:?}:3478
+      RD_TURN_URLS: turn:${RD_DOMAIN}:3478
+      RD_TURN_SECRET: ${RD_TURN_SECRET:?}
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    logging: &logging
+      driver: json-file
+      options: { max-size: 10m, max-file: "3" }
+
+  # Gets and renews the TLS certificate by itself
+  proxy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on: [signaling]
+    environment:
+      RD_DOMAIN: ${RD_DOMAIN}
+    ports: ["80:80", "443:443"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    logging: *logging
+
+  # Passes on traffic between devices that cannot reach each other directly
+  turn:
+    image: coturn/coturn:4
+    restart: unless-stopped
+    # Docker is slow at forwarding hundreds of ports
+    network_mode: host
+    command:
+      - --listening-port=3478
+      - --min-port=49160
+      - --max-port=49560
+      - --realm=${RD_DOMAIN}
+      - --use-auth-secret
+      - --static-auth-secret=${RD_TURN_SECRET}
+      - --external-ip=${RD_PUBLIC_IP:?}
+      - --fingerprint
+      - --no-cli
+      - --no-tls
+      - --no-dtls
+      - --no-tcp-relay
+      - --no-multicast-peers
+      - --user-quota=12
+      - --total-quota=800
+      # Never relay into the network of this server
+      - --denied-peer-ip=0.0.0.0-0.255.255.255
+      - --denied-peer-ip=10.0.0.0-10.255.255.255
+      - --denied-peer-ip=100.64.0.0-100.127.255.255
+      - --denied-peer-ip=127.0.0.0-127.255.255.255
+      - --denied-peer-ip=169.254.0.0-169.254.255.255
+      - --denied-peer-ip=172.16.0.0-172.31.255.255
+      - --denied-peer-ip=192.168.0.0-192.168.255.255
+      - --denied-peer-ip=::1
+      - --denied-peer-ip=fc00::-fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+      - --denied-peer-ip=fe80::-febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+      - --log-file=stdout
+    logging: *logging
+
+volumes:
+  caddy-data:
+  caddy-config:
