@@ -12,10 +12,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Received files can no longer be written outside the download folder or replace existing files, and are only saved after the recipient confirms.
 - The host chooses input, clipboard, file and microphone access for each session; the backend enforces it.
 - The microphone is no longer streamed by default.
+- Unattended access uses OPAQUE instead of sending a password hash, is tied to the encrypted connection, and locks after repeated wrong passwords. Existing passwords must be set again (at least 8 characters); they are now kept in the system keychain.
+- Both devices show a matching verification code before a connection is accepted.
+- The signaling server no longer lets another device take over an ID that is online.
+- The desktop app has a content security policy.
+
+### Changed
+
+- Both devices and the signaling server must run this version; it cannot connect to earlier ones.
 
 ### Fixed
 
 - A host without a microphone no longer loses the session right after connecting.
+- The host keeps its ID and waits for the next viewer after a session, a wrong password or a lost connection.
+- Connecting to an ID that is not online fails immediately, and every connection step has a time limit.
 - Ending a session now also stops its capture, clipboard and input tasks.
 
 ### Planned

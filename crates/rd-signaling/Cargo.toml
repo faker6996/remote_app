@@ -10,7 +10,6 @@ tokio = { version = "1", features = ["full"] }
 
 # WebSocket
 axum = { version = "0.7", features = ["ws"] }
-tokio-tungstenite = "0.21"
 
 # JSON
 serde = { version = "1.0", features = ["derive"] }
@@ -22,6 +21,10 @@ dashmap = "5"
 rand = "0.8"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dev-dependencies]
+futures-util = "0.3"
+tokio-tungstenite = "0.21"
 
 [[bin]]
 name = "rd-signaling"

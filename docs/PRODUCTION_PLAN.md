@@ -73,11 +73,11 @@ Thứ tự phụ thuộc: `0 → 1 → 2 → 3 → 4`. Giai đoạn 5, 6, 7 ch�
 - [x] **1.3** Quyền riêng cho từng phiên: chuột/phím, clipboard, file, âm thanh. Host kiểm tra ở backend, không chỉ ẩn nút.
 - [x] **1.4** Không gửi micro mặc định. Host phải tự bật cho từng phiên, nhãn ghi rõ là micro. Thu âm hệ thống làm ở 5.5.
 - [x] **1.5** Task âm thanh/clipboard kết thúc không được đóng phiên (`select!` ở `lib.rs:645`).
-- [ ] **1.6** Thay hash SHA-256 gửi thẳng bằng D5; khoá tăng dần sau 5 lần sai; lưu dữ liệu xác thực trong keychain của hệ điều hành.
-- [ ] **1.7** Chế độ hỏi Accept: hiện mã xác minh ngắn giống nhau ở hai máy, tính từ hai fingerprint DTLS.
-- [ ] **1.8** Signaling: từ chối đăng ký đè ID, trả lỗi "không tìm thấy máy" ngay.
-- [ ] **1.9** Timeout thật cho mọi bước kết nối (vòng chờ hiện tại không ngắt được `recv`).
-- [ ] **1.10** Bật CSP trong `tauri.conf.json` (đang là `null`).
+- [x] **1.6** Thay hash SHA-256 gửi thẳng bằng D5; khoá tăng dần sau 5 lần sai; lưu dữ liệu xác thực trong keychain của hệ điều hành.
+- [x] **1.7** Chế độ hỏi Accept: hiện mã xác minh ngắn giống nhau ở hai máy, tính từ chứng chỉ DTLS thật của hai đầu và hai số ngẫu nhiên có cam kết trước, để kẻ chen giữa không dò được mã trùng.
+- [x] **1.8** Signaling: từ chối đăng ký đè ID, trả lỗi "không tìm thấy máy" ngay.
+- [x] **1.9** Timeout thật cho mọi bước kết nối (vòng chờ hiện tại không ngắt được `recv`).
+- [x] **1.10** Bật CSP trong `tauri.conf.json` (đang là `null`).
 
 **Xong khi:** có test cho từng lỗi trên; host không có micro giữ được phiên; nhập sai ID báo lỗi trong 3 giây.
 
@@ -86,7 +86,7 @@ Thứ tự phụ thuộc: `0 → 1 → 2 → 3 → 4`. Giai đoạn 5, 6, 7 ch�
 - [ ] **2.1** Tách `lib.rs` (1.369 dòng) thành `commands`, `session/host`, `session/viewer`, `files`, `clipboard`, `video`.
 - [ ] **2.2** Một máy trạng thái duy nhất: `Idle → Connecting → Authenticating → Active → Reconnecting → Closed`.
 - [ ] **2.3** Dùng `CancellationToken` + `JoinSet` cho mọi task. Task con đã được huỷ theo task cha (`AbortOnDrop`, làm cùng GĐ 1); còn lại là tắt êm và thay thế cách huỷ cứng.
-- [ ] **2.4** Host tự quay về chế độ chờ sau mỗi phiên, giữ nguyên ID. Làm viewer không làm mất vai trò host.
+- [ ] **2.4** Host tự quay về chế độ chờ sau mỗi phiên, giữ nguyên ID. Đã xong phần host quay về chờ (GĐ 1). Còn lại: làm viewer vẫn đang tắt vai trò host, dù giao diện vẫn hiện ID cũ.
 - [ ] **2.5** Không giữ khoá `AppState` khi đang chờ mạng (`send_input`, `send_key` đang làm vậy).
 - [ ] **2.6** Gom phần chia/ghép chunk đang lặp nhiều chỗ thành một module có test.
 - [ ] **2.7** Tách `App.tsx` (1.456 dòng) thành component và hook; đổi nút tắt tiếng không được đăng ký lại toàn bộ sự kiện.
@@ -107,8 +107,8 @@ Thứ tự phụ thuộc: `0 → 1 → 2 → 3 → 4`. Giai đoạn 5, 6, 7 ch�
 
 - [ ] **3.2** Chống dồn hàng đợi bằng `buffered_amount`: vượt ngưỡng thì bỏ khung chưa mã hoá, không xếp hàng.
 - [ ] **3.3** Thêm `Hello` có phiên bản và tính năng hỗ trợ, `Ping/Pong`, `RequestKeyframe`, `SetQuality`. Giới hạn kích thước gói trước khi giải mã.
-- [ ] **3.4** Phát hiện mất kết nối bằng trạng thái PeerConnection + heartbeat; tự nối lại bằng ICE restart, giữ nguyên quyền của phiên.
-- [ ] **3.5** Sửa trao đổi ICE: tách chiều gửi và nhận. Hiện hai chiều tranh cùng một khoá nên candidate có thể gửi muộn.
+- [ ] **3.4** Đã kết thúc phiên khi PeerConnection báo hỏng, mất khoảng 30 giây (GĐ 1). Còn lại: heartbeat để phát hiện nhanh hơn; tự nối lại bằng ICE restart, giữ nguyên quyền của phiên.
+- [x] **3.5** Sửa trao đổi ICE: tách chiều gửi và nhận. Candidate đến sớm hơn offer/answer được giữ lại thay vì bị mất (làm cùng GĐ 1).
 - [ ] **3.6** Tự điều chỉnh bitrate/FPS theo RTT, mất gói và độ dài hàng đợi.
 - [ ] **3.7** Thử nghiệm sớm: so kênh `video` với RTP track ở mất gói 1%, 3%, 5% (`tc netem`). Chọn phương án tốt hơn trước khi sang GĐ 4.
 - [ ] **3.8** Đánh giá nâng cấp `webrtc` 0.11.
@@ -125,7 +125,7 @@ Thứ tự phụ thuộc: `0 → 1 → 2 → 3 → 4`. Giai đoạn 5, 6, 7 ch�
 - [ ] **4.5** Chạy capture và encode trên thread riêng, không chặn Tokio.
 - [ ] **4.6** Encoder phần cứng, tự lùi về phần mềm: Media Foundation (Windows), VideoToolbox (macOS), VA-API (Linux).
 - [ ] **4.7** Gửi khung hình lên giao diện bằng Tauri Channel dạng nhị phân, bỏ base64 trong JSON (base64 làm dữ liệu phình khoảng 33%).
-- [ ] **4.8** Khai báo codec theo SPS thực tế (đang cố định level 3.1, thấp hơn yêu cầu của 1080p); không có `VideoDecoder` thì tự chuyển JPEG, hiện nay sẽ là màn hình đen.
+- [ ] **4.8** Khai báo codec theo SPS thực tế (đang cố định level 3.1, thấp hơn yêu cầu của 1080p); không có `VideoDecoder` hoặc giải mã lỗi thì tự chuyển JPEG, hiện nay sẽ là màn hình đen. **Nên làm sớm:** đã gặp trên Linux có card NVIDIA (thử trong Xvfb), GStreamer chọn `nvh264dec` và từ chối luồng; tắt nó đi thì giải mã được.
 
 **RAM**
 - [ ] **4.9** Bể đệm cố định 3 khung, dùng lại thay vì cấp phát mỗi khung (một khung BGRA 1080p là 8,3 MB, 4K là 33 MB).
@@ -171,7 +171,7 @@ Thứ tự phụ thuộc: `0 → 1 → 2 → 3 → 4`. Giai đoạn 5, 6, 7 ch�
 ### Giai đoạn 7 — Hạ tầng và phát hành
 
 - [ ] **7.1** Client hỗ trợ `wss://` (`tokio-tungstenite` đang khai báo không có tính năng TLS) và địa chỉ server mặc định thật thay cho `localhost`.
-- [ ] **7.2** Signaling: giới hạn tần suất, kích thước gói, thời gian chờ; heartbeat; tắt êm; `/health` và metrics.
+- [ ] **7.2** Signaling: giới hạn tần suất (kích thước gói, thời gian chờ và heartbeat đã xong ở GĐ 1); tắt êm; `/health` và metrics.
 - [ ] **7.3** TURN (coturn) với tài khoản ngắn hạn do signaling cấp, thay cho mật khẩu cố định trong biến môi trường.
 - [ ] **7.4** Docker Compose: signaling + coturn + reverse proxy TLS; cảnh báo khi dịch vụ ngừng.
 - [ ] **7.5** Bộ cài: MSI/NSIS, DMG, DEB/RPM/AppImage. Ký số Windows, ký và notarize macOS.

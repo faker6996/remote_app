@@ -22,8 +22,8 @@ A high-performance, cross-platform remote desktop application built with Rust an
   - **Windows**: Win32 `SendInput` API with normalized $0..65535$ coordinates.
   - **Linux**: X11 XTest extension (`xtest_fake_input`).
 - ✅ **AnyDesk-Grade Security & Access Control**:
-  - **9-Digit Peer IDs**: Fast copy with visual confirmation.
-  - **Unattended Access**: Remote password protection with SHA-256 hash verification.
+  - **6-Character Peer IDs**: Fast copy with visual confirmation.
+  - **Unattended Access**: Password login with OPAQUE; the password never leaves the viewer.
   - **Incoming Connection Prompt**: Real-time modal with Accept/Decline and granular input permission toggle (`allow_input`).
 - ✅ **Advanced Features**:
   - 📁 **Bidirectional File Transfer**: 32KB streaming chunks, live progress bar, auto-saving to system `Downloads`.
@@ -90,7 +90,7 @@ npm run tauri dev
 ```
 
 #### Step 3: Connect & Control
-1. The app displays your **9-Digit Peer ID** (e.g. `123 456 789`).
+1. The app displays your **6-character Peer ID** (e.g. `8F2A1C`).
 2. Set an **Unattended Access Password** or leave it blank to require interactive confirmation.
 3. Open a second client instance (or connect from another device pointing to your signaling server IP).
 4. Enter the Host's Peer ID and click **Connect**.
@@ -115,7 +115,8 @@ npm run tauri dev
 - **WebRTC DTLS / SRTP**: All peer-to-peer data and media streams are end-to-end encrypted using DTLS 1.2/1.3.
 - **Access Authorization**:
   - Interactive Mode: Explicit **Accept / Decline** dialog on the host with optional mouse/keyboard permission toggling (`allow_input`).
-  - Unattended Mode: SHA-256 hashed password verification before establishing the session.
+  - Unattended Mode: OPAQUE password login bound to the DTLS certificates, with a lockout after repeated failures. The verifier is stored in the system keychain.
+  - Verification code: in interactive mode both devices show the same 6-digit code unless the connection is intercepted.
 - **OS Permissions**:
   - macOS requires **Screen Recording** and **Accessibility** permissions granted in *System Settings -> Privacy & Security*.
 

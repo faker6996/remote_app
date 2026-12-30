@@ -176,7 +176,8 @@ function App() {
 
   // Unattended Access states
   const [hostPassword, setHostPassword] = useState<string>("");
-  const [passwordSaved, setPasswordSaved] = useState<boolean>(false);
+  const [unattendedEnabled, setUnattendedEnabled] = useState<boolean>(false);
+  const [passwordMessage, setPasswordMessage] = useState<{ text: string; isError: boolean } | null>(null);
   const [remotePassword, setRemotePassword] = useState<string>("");
 
   // Audio state (default muted to prevent local feedback screeching)
@@ -200,8 +201,12 @@ function App() {
   } | null>(null);
 
   // Incoming connection request modal state (AnyDesk style authorization)
-  const [incomingRequest, setIncomingRequest] = useState<{ remote_peer_id: string } | null>(null);
+  const [incomingRequest, setIncomingRequest] = useState<{ remote_peer_id: string; code: string } | null>(null);
   const [permissions, setPermissions] = useState<SessionPermissions>(DEFAULT_PERMISSIONS);
+
+  // Viewer side: connection attempt in progress, and the code to compare with the host
+  const [connecting, setConnecting] = useState<boolean>(false);
+  const [verificationCode, setVerificationCode] = useState<string | null>(null);
 
   // Files offered by the peer, waiting for an answer (oldest first)
   const [fileOffers, setFileOffers] = useState<FileOffer[]>([]);
@@ -291,9 +296,9 @@ function App() {
 
     const setupListeners = async () => {
       // Incoming request from viewer wanting to connect
-      unlistenRequest = await listen<{ remote_peer_id: string }>("connection_request", (event) => {
+      unlistenRequest = await listen<{ remote_peer_id: string; code: string }>("connection_request", (event) => {
         setPermissions(DEFAULT_PERMISSIONS);
-        setIncomingRequest({ remote_peer_id: event.payload.remote_peer_id });
+        setIncomingRequest(event.payload);
       });
 
       unlistenConnected = await listen<{ remote_peer_id: string }>("peer_connected", (event) => {
@@ -537,28 +542,37 @@ function App() {
     };
   }, [isAudioMuted, initVideoDecoder]);
 
-  // Auto initialize host on startup to get Peer ID immediately
+  // Start hosting on launch. The listeners go first so their events cannot be missed.
   useEffect(() => {
-    let isMounted = true;
-    const autoInitHost = async () => {
+    let disposed = false;
+    const unlisteners: (() => void)[] = [];
+    const subscribe = async <T,>(name: string, handler: (payload: T) => void) => {
+      const unlisten = await listen<T>(name, (event) => handler(event.payload));
+      if (disposed) unlisten();
+      else unlisteners.push(unlisten);
+    };
+
+    const init = async () => {
       try {
-        const peerId = await invoke<string>("start_host", {
-          signalingUrl: "ws://localhost:3030",
-        });
-        if (isMounted) {
-          setMyPeerId(peerId);
-          setConnState((prev) => ({
-            ...prev,
-            status: `Ready (ID: ${peerId})`,
-          }));
-        }
+        await Promise.all([
+          subscribe<string>("host_ready", (peerId) => {
+            setMyPeerId(peerId);
+            setConnState((prev) => ({ ...prev, status: `Ready (ID: ${peerId})` }));
+          }),
+          subscribe<string>("verification_code", setVerificationCode),
+          subscribe<boolean>("unattended_status", setUnattendedEnabled),
+        ]);
+        if (disposed) return;
+        setUnattendedEnabled(await invoke<boolean>("get_unattended_status"));
+        await invoke("start_host", { signalingUrl: "ws://localhost:3030" });
       } catch (err) {
         console.warn("Auto init host:", err);
       }
     };
-    autoInitHost();
+    init();
     return () => {
-      isMounted = false;
+      disposed = true;
+      unlisteners.forEach((unlisten) => unlisten());
     };
   }, []);
 
@@ -692,14 +706,9 @@ function App() {
   const handleStartHost = async () => {
     try {
       setConnState((prev) => ({ ...prev, status: "Starting host..." }));
-      const peerId = await invoke<string>("start_host", {
-        signalingUrl: connState.serverAddr,
-      });
-      setMyPeerId(peerId);
-      setConnState((prev) => ({
-        ...prev,
-        status: `Ready (ID: ${peerId})`,
-      }));
+      setMyPeerId("");
+      // "host_ready" reports the new ID once the server accepts it
+      await invoke("start_host", { signalingUrl: connState.serverAddr });
     } catch (error) {
       setConnState((prev) => ({
         ...prev,
@@ -714,6 +723,7 @@ function App() {
       setConnState((prev) => ({ ...prev, status: "Please enter a valid Peer ID" }));
       return;
     }
+    setConnecting(true);
     try {
       setConnState((prev) => ({ ...prev, status: "Connecting..." }));
       const result = await invoke<string>("connect_peer", {
@@ -731,6 +741,9 @@ function App() {
         ...prev,
         status: `Connection failed: ${error}`,
       }));
+    } finally {
+      setConnecting(false);
+      setVerificationCode(null);
     }
   };
 
@@ -749,19 +762,31 @@ function App() {
     }
   };
 
-  // Save unattended password on Host
-  const handleSaveUnattendedPassword = async () => {
+  // Set the unattended password on Host; an empty one turns password access off
+  const handleSetUnattendedPassword = async (password: string) => {
+    setPasswordMessage(null);
     try {
-      const isEnabled = await invoke<boolean>("set_unattended_password", {
-        password: hostPassword,
-      });
-      setPasswordSaved(true);
-      setTimeout(() => setPasswordSaved(false), 2500);
-      if (!isEnabled) {
-        setHostPassword("");
+      const { enabled, storage_error } = await invoke<{ enabled: boolean; storage_error: string | null }>(
+        "set_unattended_password",
+        { password }
+      );
+      setUnattendedEnabled(enabled);
+      setHostPassword("");
+      if (!storage_error) {
+        setPasswordMessage({ text: enabled ? "Password saved" : "Password access is off", isError: false });
+      } else if (enabled) {
+        setPasswordMessage({
+          text: `Works until you close the app. The system keychain is unavailable: ${storage_error}`,
+          isError: true,
+        });
+      } else {
+        setPasswordMessage({
+          text: `Off for now, but the old password is still in the system keychain and returns next time: ${storage_error}`,
+          isError: true,
+        });
       }
     } catch (error) {
-      console.error("Failed to set unattended password:", error);
+      setPasswordMessage({ text: String(error), isError: true });
     }
   };
 
@@ -976,7 +1001,7 @@ function App() {
       {/* AnyDesk Style Incoming Connection Request Modal */}
       {incomingRequest && (
         <div className="absolute inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-card border border-border shadow-2xl rounded-2xl max-w-md w-full p-6 space-y-6 animate-scale-up">
+          <div className="bg-card border border-border shadow-2xl rounded-2xl max-w-md w-full max-h-full overflow-y-auto p-5 space-y-4 animate-scale-up">
             <div className="flex items-center gap-3">
               <div className="size-12 rounded-xl bg-amber-500/20 text-amber-500 flex items-center justify-center">
                 <IconShieldLock className="size-7" />
@@ -987,7 +1012,7 @@ function App() {
               </div>
             </div>
 
-            <div className="p-4 rounded-xl bg-muted/40 border border-border text-center">
+            <div className="p-3 rounded-xl bg-muted/40 border border-border text-center">
               <span className="text-xs text-muted-foreground block mb-1 uppercase tracking-wider font-mono">
                 Remote Peer ID
               </span>
@@ -996,7 +1021,14 @@ function App() {
               </span>
             </div>
 
-            <div className="space-y-3">
+            <div className="flex items-center justify-between gap-4 px-4">
+              <p className="text-xs text-muted-foreground">
+                The other person must see this same code. If it differs, someone is intercepting the connection: decline.
+              </p>
+              <span className="text-xl font-mono font-bold text-foreground whitespace-nowrap">{incomingRequest.code}</span>
+            </div>
+
+            <div className="space-y-2">
               {PERMISSION_LABELS.map(([key, label]) => (
                 <label
                   key={key}
@@ -1224,21 +1256,48 @@ function App() {
                 <p className="text-xs text-muted-foreground">
                   Allows connecting directly without needing to click Accept
                 </p>
-                <div className="flex gap-2">
+                <form
+                  className="flex gap-2"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    handleSetUnattendedPassword(hostPassword);
+                  }}
+                >
                   <input
                     type="password"
-                    placeholder="Set remote password..."
+                    autoComplete="new-password"
+                    aria-label="Unattended access password"
+                    placeholder={unattendedEnabled ? "New password..." : "At least 8 characters..."}
                     value={hostPassword}
                     onChange={(e) => setHostPassword(e.target.value)}
-                    className="flex-1 h-9 rounded-lg border border-input bg-background px-3 text-xs focus:outline-none focus:border-primary"
+                    className="flex-1 min-w-0 h-9 rounded-lg border border-input bg-background px-3 text-xs focus:outline-none focus:border-primary"
                   />
                   <button
-                    onClick={handleSaveUnattendedPassword}
-                    className="px-3 h-9 rounded-lg text-xs font-medium bg-secondary hover:bg-secondary/80 text-secondary-foreground transition-all cursor-pointer"
+                    type="submit"
+                    disabled={!hostPassword.trim()}
+                    className="px-3 h-9 rounded-lg text-xs font-medium bg-secondary hover:bg-secondary/80 text-secondary-foreground transition-all cursor-pointer disabled:opacity-50"
                   >
-                    {passwordSaved ? "Saved!" : "Save"}
+                    Save
                   </button>
+                </form>
+                <div className="flex items-center justify-between text-xs">
+                  <span className={unattendedEnabled ? "text-success font-medium" : "text-muted-foreground"}>
+                    {unattendedEnabled ? "Password access is on" : "Password access is off"}
+                  </span>
+                  {unattendedEnabled && (
+                    <button
+                      onClick={() => handleSetUnattendedPassword("")}
+                      className="text-destructive hover:underline cursor-pointer"
+                    >
+                      Turn off
+                    </button>
+                  )}
                 </div>
+                {passwordMessage && (
+                  <p role="status" className={`text-xs ${passwordMessage.isError ? "text-destructive" : "text-success"}`}>
+                    {passwordMessage.text}
+                  </p>
+                )}
               </div>
 
               <div className="space-y-1">
@@ -1323,6 +1382,7 @@ function App() {
           {!connState.connected ? (
             <button
               onClick={mode === "host" ? handleStartHost : handleConnectPeer}
+              disabled={connecting}
               className="inline-flex items-center justify-center rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 w-full bg-primary hover:bg-primary/90 text-primary-foreground shadow-lg shadow-primary/20 h-11 hover:scale-[1.02] active:scale-[0.98] cursor-pointer"
             >
               {mode === "host" ? "Share My Screen" : "Connect to Remote Desk"}
@@ -1343,6 +1403,19 @@ function App() {
         ref={containerRef}
         className="flex-1 relative bg-background flex items-center justify-center p-8 overflow-hidden select-none"
       >
+        {/* Verification code while the host decides */}
+        {verificationCode && (
+          <div className="absolute inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+            <div role="status" className="bg-card border border-border shadow-2xl rounded-2xl max-w-md w-full p-6 space-y-4 text-center animate-scale-up">
+              <h3 className="text-lg font-bold text-foreground">Waiting for the other person</h3>
+              <div className="text-4xl font-mono font-bold text-primary">{verificationCode}</div>
+              <p className="text-xs text-muted-foreground">
+                Ask them to accept only if their screen shows this same code.
+              </p>
+            </div>
+          </div>
+        )}
+
         {/* Incoming File Offer */}
         {!incomingRequest && fileOffers.length > 0 && (
           <div className="absolute inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">

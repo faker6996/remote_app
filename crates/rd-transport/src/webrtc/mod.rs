@@ -6,5 +6,14 @@
 mod transport;
 mod signaling;
 
-pub use transport::WebRTCTransport;
-pub use signaling::SignalingClient;
+pub use transport::{HostListener, WebRTCTransport};
+pub use signaling::{ConnectError, SignalingClient};
+
+/// Aborts the task when dropped.
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}

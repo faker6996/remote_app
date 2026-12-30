@@ -3,18 +3,27 @@
 //! Connects to the signaling server via WebSocket to exchange
 //! SDP offers/answers and ICE candidates.
 
+use std::time::Duration;
+
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
+use tokio::time::timeout;
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 use tracing::{debug, error, info, warn};
 use url::Url;
+
+use super::AbortOnDrop;
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// The server pings every 20 seconds; a longer silence means the connection is dead.
+const SERVER_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Signaling message types (must match rd-signaling)
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum SignalMessage {
-    Register { peer_id: String },
+    Register { peer_id: String, token: String },
     Offer { peer_id: String, sdp: String },
     Answer { peer_id: String, sdp: String },
     IceCandidate { 
@@ -24,33 +33,77 @@ pub enum SignalMessage {
         sdp_mline_index: Option<u16>,
     },
     Registered { peer_id: String },
-    Error { message: String },
+    Error {
+        #[serde(default)]
+        code: ErrorCode,
+        message: String,
+    },
 }
 
-/// Signaling client for WebRTC setup
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ErrorCode {
+    #[default]
+    Other,
+    IdTaken,
+    PeerNotFound,
+}
+
+/// Failures the user can act on
+#[derive(Debug, thiserror::Error)]
+pub enum ConnectError {
+    #[error("Cannot reach the signaling server: {0}")]
+    ServerUnreachable(String),
+    #[error("Lost connection to the signaling server")]
+    ServerLost,
+    #[error("This ID is in use by another device")]
+    IdTaken,
+    #[error("No device with this ID is online")]
+    PeerNotFound,
+    #[error("The signaling server reported: {0}")]
+    Server(String),
+    #[error("The other device did not answer")]
+    NoAnswer,
+    #[error("Could not open a direct connection to the other device")]
+    NoRoute,
+}
+
+/// Sends signals; cheap to clone.
+#[derive(Clone)]
+pub struct SignalSender(mpsc::Sender<SignalMessage>);
+
+impl SignalSender {
+    pub async fn send(&self, msg: SignalMessage) -> Result<(), ConnectError> {
+        self.0.send(msg).await.map_err(|_| ConnectError::ServerLost)
+    }
+}
+
+/// Signaling client for WebRTC setup. Dropping it closes the connection.
 pub struct SignalingClient {
-    tx: mpsc::Sender<SignalMessage>,
+    tx: SignalSender,
     rx: mpsc::Receiver<SignalMessage>,
-    peer_id: String,
+    _io: AbortOnDrop,
 }
 
 impl SignalingClient {
-    /// Connect to signaling server
-    pub async fn connect(signaling_url: &str, peer_id: &str) -> Result<Self, anyhow::Error> {
-        let url = Url::parse(&format!("{}/ws", signaling_url))?;
+    /// Connect to signaling server and register `peer_id`. The secret `token` lets this device
+    /// reclaim the ID if the server still holds an earlier connection.
+    pub async fn connect(signaling_url: &str, peer_id: &str, token: &str) -> Result<Self, ConnectError> {
+        let url = Url::parse(&format!("{}/ws", signaling_url.trim_end_matches('/')))
+            .map_err(|e| ConnectError::ServerUnreachable(e.to_string()))?;
         info!("Connecting to signaling server: {}", url);
         
-        let (ws_stream, _) = connect_async(url).await?;
+        let (ws_stream, _) = timeout(CONNECT_TIMEOUT, connect_async(url))
+            .await
+            .map_err(|_| ConnectError::ServerUnreachable("timed out".into()))?
+            .map_err(|e| ConnectError::ServerUnreachable(e.to_string()))?;
         let (mut ws_tx, mut ws_rx) = ws_stream.split();
         
         // Channels for message passing
-        let (outgoing_tx, mut outgoing_rx) = mpsc::channel::<SignalMessage>(16);
-        let (incoming_tx, incoming_rx) = mpsc::channel::<SignalMessage>(16);
-        
-        let peer_id_clone = peer_id.to_string();
+        let (outgoing_tx, mut outgoing_rx) = mpsc::channel::<SignalMessage>(64);
+        let (incoming_tx, incoming_rx) = mpsc::channel::<SignalMessage>(64);
         
         // Spawn task to handle WebSocket I/O
-        tokio::spawn(async move {
+        let io = tokio::spawn(async move {
             loop {
                 tokio::select! {
                     // Forward outgoing messages to WebSocket
@@ -62,23 +115,27 @@ impl SignalingClient {
                         }
                     }
                     
-                    // Receive from WebSocket and forward
-                    msg = ws_rx.next() => {
+                    // Receive from WebSocket and forward. Pings are answered by the library.
+                    msg = timeout(SERVER_TIMEOUT, ws_rx.next()) => {
                         match msg {
-                            Some(Ok(Message::Text(text))) => {
+                            Ok(Some(Ok(Message::Text(text)))) => {
                                 if let Ok(signal) = serde_json::from_str::<SignalMessage>(&text) {
-                                    debug!("Received signal: {:?}", signal);
+                                    debug!("Received signal");
                                     if incoming_tx.send(signal).await.is_err() {
                                         break;
                                     }
                                 }
                             }
-                            Some(Ok(Message::Close(_))) | None => break,
-                            Some(Err(e)) => {
+                            Ok(Some(Ok(Message::Close(_)))) | Ok(None) => break,
+                            Ok(Some(Err(e))) => {
                                 error!("WebSocket error: {}", e);
                                 break;
                             }
-                            _ => {}
+                            Err(_) => {
+                                warn!("Signaling server stopped responding");
+                                break;
+                            }
+                            Ok(Some(Ok(_))) => {}
                         }
                     }
                 }
@@ -86,62 +143,36 @@ impl SignalingClient {
             warn!("Signaling connection closed");
         });
         
-        // Register with signaling server
-        let register = SignalMessage::Register { peer_id: peer_id.to_string() };
-        outgoing_tx.send(register).await?;
-        
-        Ok(Self {
-            tx: outgoing_tx,
+        let mut client = Self {
+            tx: SignalSender(outgoing_tx),
             rx: incoming_rx,
-            peer_id: peer_id_clone,
-        })
-    }
-    
-    /// Send SDP offer
-    pub async fn send_offer(&self, target_peer: &str, sdp: &str) -> Result<(), anyhow::Error> {
-        let msg = SignalMessage::Offer {
-            peer_id: target_peer.to_string(),
-            sdp: sdp.to_string(),
+            _io: AbortOnDrop(io),
         };
-        self.tx.send(msg).await?;
-        Ok(())
+        client.tx.send(SignalMessage::Register {
+            peer_id: peer_id.to_string(),
+            token: token.to_string(),
+        }).await?;
+        
+        match timeout(CONNECT_TIMEOUT, client.recv()).await {
+            Ok(Ok(SignalMessage::Registered { .. })) => Ok(client),
+            Ok(Ok(other)) => Err(ConnectError::Server(format!("unexpected reply {:?}", other))),
+            Ok(Err(e)) => Err(e),
+            Err(_) => Err(ConnectError::ServerUnreachable("timed out".into())),
+        }
     }
     
-    /// Send SDP answer
-    pub async fn send_answer(&self, target_peer: &str, sdp: &str) -> Result<(), anyhow::Error> {
-        let msg = SignalMessage::Answer {
-            peer_id: target_peer.to_string(),
-            sdp: sdp.to_string(),
-        };
-        self.tx.send(msg).await?;
-        Ok(())
+    pub fn sender(&self) -> SignalSender {
+        self.tx.clone()
     }
     
-    /// Send ICE candidate
-    pub async fn send_ice_candidate(
-        &self,
-        target_peer: &str,
-        candidate: &str,
-        sdp_mid: Option<String>,
-        sdp_mline_index: Option<u16>,
-    ) -> Result<(), anyhow::Error> {
-        let msg = SignalMessage::IceCandidate {
-            peer_id: target_peer.to_string(),
-            candidate: candidate.to_string(),
-            sdp_mid,
-            sdp_mline_index,
-        };
-        self.tx.send(msg).await?;
-        Ok(())
-    }
-    
-    /// Receive next signal message
-    pub async fn recv(&mut self) -> Option<SignalMessage> {
-        self.rx.recv().await
-    }
-    
-    /// Get our peer ID
-    pub fn peer_id(&self) -> &str {
-        &self.peer_id
+    /// Receive next signal message. Errors from the server are returned as errors.
+    pub async fn recv(&mut self) -> Result<SignalMessage, ConnectError> {
+        match self.rx.recv().await {
+            Some(SignalMessage::Error { code: ErrorCode::IdTaken, .. }) => Err(ConnectError::IdTaken),
+            Some(SignalMessage::Error { code: ErrorCode::PeerNotFound, .. }) => Err(ConnectError::PeerNotFound),
+            Some(SignalMessage::Error { message, .. }) => Err(ConnectError::Server(message)),
+            Some(msg) => Ok(msg),
+            None => Err(ConnectError::ServerLost),
+        }
     }
 }

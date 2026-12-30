@@ -188,6 +188,29 @@ pub enum ProtocolMessage {
         message: String,
     },
     Disconnect,
+    
+    // Session authentication. The viewer sends either `PasswordStart` or `VerifyCommit` first.
+    // New variants go at the end: bincode identifies them by position.
+    /// Viewer -> host: OPAQUE credential request
+    PasswordStart {
+        message: Vec<u8>,
+    },
+    /// Host -> viewer: OPAQUE credential response
+    PasswordChallenge {
+        message: Vec<u8>,
+    },
+    /// Viewer -> host: OPAQUE credential finalization
+    PasswordFinish {
+        message: Vec<u8>,
+    },
+    /// Viewer -> host: hash of the viewer's nonce for the verification code
+    VerifyCommit {
+        commitment: [u8; 32],
+    },
+    /// Host -> viewer, then viewer -> host: nonces for the verification code
+    VerifyNonce {
+        nonce: [u8; 32],
+    },
 }
 
 /// Trait for network transport
