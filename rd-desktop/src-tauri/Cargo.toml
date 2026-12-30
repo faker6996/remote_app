@@ -46,7 +46,7 @@ rustls = "0.23"
 sha2 = "0.10"
 hmac = "0.12"
 rand = "0.10"
-opaque-ke = { version = "4.0", features = ["argon2"] }
+opaque-ke = { version = "4.0", features = ["argon2", "std"] }
 keyring = "4.2"
 
 [dev-dependencies]

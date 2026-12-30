@@ -139,11 +139,11 @@ async fn connections_leave_nothing_behind() {
         viewer.close().await;
         drop((host, viewer));
         if round == 0 {
-            tokio::time::sleep(Duration::from_secs(16)).await;
+            tokio::time::sleep(Duration::from_secs(2)).await;
             before = (tasks(), sockets());
         }
     }
-    // Closing may take a while in the background, see `close_connection`
+    // Some tasks need a moment to notice
     let mut after = (0, 0);
     for _ in 0..40 {
         tokio::time::sleep(Duration::from_millis(500)).await;

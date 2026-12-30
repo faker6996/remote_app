@@ -13,6 +13,7 @@ import {
   api,
   useBackendEvent,
   useStored,
+  type CursorShape,
   type DisplayInfo,
   type LinkStatus,
   type SessionStatus,
@@ -20,6 +21,7 @@ import {
   type VideoCodec,
 } from "../backend";
 import { MediaPlayer } from "../mediaPlayer";
+import { RemoteCursor } from "../remoteCursor";
 import { attachRemoteInput, sendShortcut, SHORTCUTS } from "../remoteInput";
 import { Button } from "./ui";
 
@@ -38,6 +40,7 @@ export function RemoteScreen({ session, link, onSendFile, onNotice }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const playerRef = useRef<MediaPlayer | null>(null);
+  const cursorRef = useRef<RemoteCursor | null>(null);
 
   const [codec, setCodec] = useState<VideoCodec>(h264Works ? "h264" : "jpeg");
   const [quality, setQuality] = useStored<StreamQuality>("quality", "balanced");
@@ -56,6 +59,8 @@ export function RemoteScreen({ session, link, onSendFile, onNotice }: Props) {
   const canControl = permissions?.input ?? false;
 
   useBackendEvent<{ displays: DisplayInfo[]; selected: number }>("display_list", setDisplays);
+  useBackendEvent<CursorShape>("cursor_shape", (shape) => cursorRef.current?.setShape(shape));
+  useBackendEvent<{ x: number; y: number }>("cursor_position", ({ x, y }) => cursorRef.current?.setPosition(x, y));
 
   const latest = useRef({ onNotice });
   latest.current = { onNotice };
@@ -70,6 +75,8 @@ export function RemoteScreen({ session, link, onSendFile, onNotice }: Props) {
       api.setCodec("jpeg").catch(console.error);
     });
     playerRef.current = player;
+    const cursor = new RemoteCursor(canvas);
+    cursorRef.current = cursor;
     const controller = new AbortController();
     player.run(controller.signal);
     // The backend keeps the settings of earlier sessions
@@ -88,6 +95,8 @@ export function RemoteScreen({ session, link, onSendFile, onNotice }: Props) {
       document.removeEventListener("fullscreenchange", onFullscreenChange);
       if (document.fullscreenElement) document.exitFullscreen().catch(console.error);
       playerRef.current = null;
+      cursorRef.current = null;
+      cursor.dispose();
     };
   }, []);
 
@@ -96,8 +105,13 @@ export function RemoteScreen({ session, link, onSendFile, onNotice }: Props) {
   }, [quality]);
 
   useEffect(() => {
+    cursorRef.current?.setControlling(canControl);
     if (!canControl || !canvasRef.current) return;
-    return attachRemoteInput(canvasRef.current, () => hoverRef.current);
+    return attachRemoteInput(
+      canvasRef.current,
+      () => hoverRef.current,
+      (x, y) => cursorRef.current?.movedHere(x, y),
+    );
   }, [canControl]);
 
   const changeCodec = (codec: VideoCodec) => {

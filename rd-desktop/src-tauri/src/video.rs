@@ -109,6 +109,8 @@ struct Stream {
     /// Send the next picture completely
     refresh: bool,
     unchanged: u32,
+    /// Last position sent
+    cursor: Option<(i32, i32)>,
     sequence: u64,
     stats: Stats,
 }
@@ -135,6 +137,7 @@ impl Stream {
             tile: Vec::new(),
             refresh: true,
             unchanged: 0,
+            cursor: None,
             sequence: 0,
             stats: Stats::default(),
             runtime: runtime.clone(),
@@ -187,7 +190,7 @@ impl Stream {
                 continue;
             }
             last_success = now;
-            if self.send_changes().is_err() {
+            if self.send_cursor().is_err() || self.send_changes().is_err() {
                 return Ok(());
             }
             if self.unchanged > FRAMES_UNTIL_IDLE + REFINING_FRAMES {
@@ -283,6 +286,23 @@ impl Stream {
         self.stats.captured(start.elapsed());
         if !self.current.is_valid() {
             return Err(CaptureError::CaptureFailed("empty picture".into()));
+        }
+        Ok(())
+    }
+
+    fn send_cursor(&mut self) -> Result<(), Stopped> {
+        let Some(cursor) = self.capture.cursor() else { return Ok(()) };
+        if let Some(shape) = cursor.shape {
+            // Too large a shape would be refused; an invisible pointer would be worse than a plain one
+            if shape.is_valid() {
+                self.send(ProtocolMessage::CursorShape(shape))?;
+            }
+        }
+        let position = (cursor.x, cursor.y);
+        if self.cursor.replace(position) != Some(position) {
+            self.send(ProtocolMessage::CursorPosition { x: position.0, y: position.1 })?;
+            // Somebody is working at the screen
+            self.unchanged = self.unchanged.min(FRAMES_UNTIL_IDLE + REFINING_FRAMES);
         }
         Ok(())
     }

@@ -3,7 +3,8 @@ use std::mem::size_of;
 
 use async_trait::async_trait;
 use rd_core::{CaptureError, Cursor, CursorShape, DisplayInfo, PixelFormat, ScreenCapture, ScreenFrame};
-use windows::Win32::Foundation::{BOOL, HWND, LPARAM, RECT, TRUE};
+use windows::core::BOOL;
+use windows::Win32::Foundation::{LPARAM, RECT, TRUE};
 use windows::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, EnumDisplayMonitors, GdiFlush, GetDC,
     GetDIBits, GetMonitorInfoW, GetObjectW, ReleaseDC, SelectObject, BITMAP, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
@@ -112,7 +113,7 @@ fn monitors() -> Vec<DisplayInfo> {
 
     let mut list = Vec::new();
     // SAFETY: `add` only runs during this call
-    let _ = unsafe { EnumDisplayMonitors(HDC::default(), None, Some(add), LPARAM(&mut list as *mut _ as isize)) };
+    let _ = unsafe { EnumDisplayMonitors(None, None, Some(add), LPARAM(&mut list as *mut _ as isize)) };
     list
 }
 
@@ -135,13 +136,13 @@ impl Canvas {
         }
         // SAFETY: every handle is checked, and `Drop` releases those that exist if a later step fails
         unsafe {
-            let screen = GetDC(HWND::default());
+            let screen = GetDC(None);
             if screen.is_invalid() {
                 return Err(failed("GetDC"));
             }
             let mut canvas = Self {
                 screen,
-                memory: CreateCompatibleDC(screen),
+                memory: CreateCompatibleDC(Some(screen)),
                 bitmap: HBITMAP::default(),
                 previous: HGDIOBJ::default(),
                 pixels: std::ptr::null(),
@@ -153,13 +154,13 @@ impl Canvas {
             }
             let mut pixels: *mut c_void = std::ptr::null_mut();
             let format = bitmap_format(width as i32, height as i32);
-            canvas.bitmap = CreateDIBSection(screen, &format, DIB_RGB_COLORS, &mut pixels, None, 0)
+            canvas.bitmap = CreateDIBSection(Some(screen), &format, DIB_RGB_COLORS, &mut pixels, None, 0)
                 .map_err(|e| failed(&format!("CreateDIBSection ({e})")))?;
             if pixels.is_null() {
                 return Err(failed("CreateDIBSection"));
             }
             canvas.pixels = pixels as *const u8;
-            canvas.previous = SelectObject(canvas.memory, canvas.bitmap);
+            canvas.previous = SelectObject(canvas.memory, canvas.bitmap.into());
             Ok(canvas)
         }
     }
@@ -169,7 +170,7 @@ impl Canvas {
         let (width, height) = (self.width as i32, self.height as i32);
         // SAFETY: the bitmap holds width x height pixels of 4 bytes, and GDI is done with it after the flush
         unsafe {
-            BitBlt(self.memory, 0, 0, width, height, self.screen, x, y, SRCCOPY)
+            BitBlt(self.memory, 0, 0, width, height, Some(self.screen), x, y, SRCCOPY)
                 .map_err(|e| CaptureError::CaptureFailed(format!("BitBlt failed: {e}")))?;
             let _ = GdiFlush();
             let size = self.width as usize * self.height as usize * 4;
@@ -188,12 +189,12 @@ impl Drop for Canvas {
                 SelectObject(self.memory, self.previous);
             }
             if !self.bitmap.is_invalid() {
-                let _ = DeleteObject(self.bitmap);
+                let _ = DeleteObject(self.bitmap.into());
             }
             if !self.memory.is_invalid() {
                 let _ = DeleteDC(self.memory);
             }
-            ReleaseDC(HWND::default(), self.screen);
+            ReleaseDC(None, self.screen);
         }
     }
 }
@@ -222,8 +223,8 @@ fn cursor_shape(cursor: HCURSOR) -> Option<CursorShape> {
     let shape = read_icon(&icon);
     // SAFETY: nothing uses the bitmaps any more
     unsafe {
-        let _ = DeleteObject(icon.hbmMask);
-        let _ = DeleteObject(icon.hbmColor);
+        let _ = DeleteObject(icon.hbmMask.into());
+        let _ = DeleteObject(icon.hbmColor.into());
     }
     shape.filter(CursorShape::is_valid)
 }
@@ -278,7 +279,7 @@ fn read_icon(icon: &ICONINFO) -> Option<CursorShape> {
 fn read_bitmap(bitmap: HBITMAP) -> Option<(u32, u32, Vec<u8>)> {
     let mut info = BITMAP::default();
     // SAFETY: the size matches the structure
-    let size = unsafe { GetObjectW(bitmap, size_of::<BITMAP>() as i32, Some(&mut info as *mut _ as *mut c_void)) };
+    let size = unsafe { GetObjectW(bitmap.into(), size_of::<BITMAP>() as i32, Some(&mut info as *mut _ as *mut c_void)) };
     let (width, height) = (info.bmWidth, info.bmHeight);
     if size == 0 || !(1..=512).contains(&width) || !(1..=1024).contains(&height) {
         return None;
@@ -287,10 +288,10 @@ fn read_bitmap(bitmap: HBITMAP) -> Option<(u32, u32, Vec<u8>)> {
     let mut format = bitmap_format(width, height);
     // SAFETY: the buffer has room for `height` rows in this format
     let rows = unsafe {
-        let screen = GetDC(HWND::default());
+        let screen = GetDC(None);
         let buffer = Some(pixels.as_mut_ptr() as *mut c_void);
         let rows = GetDIBits(screen, bitmap, 0, height as u32, buffer, &mut format, DIB_RGB_COLORS);
-        ReleaseDC(HWND::default(), screen);
+        ReleaseDC(None, screen);
         rows
     };
     (rows == height).then_some((width as u32, height as u32, pixels))

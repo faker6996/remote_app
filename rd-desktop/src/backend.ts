@@ -41,6 +41,15 @@ export interface DisplayInfo {
   height: number;
 }
 
+/** The remote mouse pointer. `rgba` is empty while it is hidden. */
+export interface CursorShape {
+  width: number;
+  height: number;
+  hot_x: number;
+  hot_y: number;
+  rgba: number[];
+}
+
 export interface FileOffer {
   transfer_id: string;
   file_name: string;

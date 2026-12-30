@@ -47,11 +47,14 @@ export async function sendShortcut(keys: string[]) {
   for (const code of [...keys].reverse()) await send(code, false);
 }
 
+/** Called with the pixel of the remote screen that the local pointer is on */
+type OnMove = (x: number, y: number) => void;
+
 /**
  * Forward mouse and keyboard events on `canvas` to the remote host until the returned function is called.
  * `forwardHover` tells whether to send moves while no button is pressed.
  */
-export function attachRemoteInput(canvas: HTMLCanvasElement, forwardHover: () => boolean): () => void {
+export function attachRemoteInput(canvas: HTMLCanvasElement, forwardHover: () => boolean, onMove: OnMove): () => void {
   // Events go out one at a time, so they arrive in order. While one is on its way, moves and
   // scrolls that follow each other are merged.
   let queue: InputEvent[] = [];
@@ -93,6 +96,7 @@ export function attachRemoteInput(canvas: HTMLCanvasElement, forwardHover: () =>
     if (x === position.x && y === position.y) return;
     position = { x, y };
     send({ MouseMove: { x, y } });
+    onMove(x, y);
   };
   const pressKey = (key: number, pressed: boolean) => send({ KeyPress: { key, pressed } });
   const releaseKeys = (matches: (code: string) => boolean) => {

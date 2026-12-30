@@ -178,8 +178,13 @@ async fn receive_audio(app: App, session: Arc<Session>) -> Option<End> {
 
 async fn handle_control(app: App, mut control: mpsc::Receiver<ProtocolMessage>) -> Option<End> {
     while let Some(message) = control.recv().await {
-        if let ProtocolMessage::DisplayList { displays, selected } = message {
-            app.emit("display_list", json!({ "displays": displays, "selected": selected }));
+        match message {
+            ProtocolMessage::DisplayList { displays, selected } => {
+                app.emit("display_list", json!({ "displays": displays, "selected": selected }));
+            }
+            ProtocolMessage::CursorShape(shape) if shape.is_valid() => app.emit("cursor_shape", shape),
+            ProtocolMessage::CursorPosition { x, y } => app.emit("cursor_position", json!({ "x": x, "y": y })),
+            _ => {}
         }
     }
     None
