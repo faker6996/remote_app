@@ -6,8 +6,8 @@ pub mod wayland;
 
 pub use screen_capture::create_screen_capture;
 pub use input_injection::create_input_injector;
-pub use clipboard::ClipboardManager;
-pub use audio::AudioCaptureService;
+pub use audio::{AudioCapture, AudioChunk};
+pub use clipboard::ClipboardService;
 
 // Re-export core traits
 pub use rd_core::domain::ports::{ScreenCapture, InputInjector};

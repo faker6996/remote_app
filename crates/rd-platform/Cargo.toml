@@ -15,13 +15,9 @@ async-trait = { workspace = true }
 
 # Error handling
 thiserror = { workspace = true }
-anyhow = { workspace = true }
 
 # Logging
 tracing = { workspace = true }
-
-# Image processing
-image = { workspace = true }
 
 # Clipboard
 arboard = { workspace = true }
@@ -34,6 +30,7 @@ cpal = { workspace = true }
 windows = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+memmap2 = "0.9"
 x11rb = { version = "0.13", features = ["allow-unsafe-code", "xtest", "shm", "randr"] }
 ashpd = { version = "0.12", features = ["tokio", "tracing"] }
 pipewire = "0.10"

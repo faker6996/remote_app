@@ -19,7 +19,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 /// Windows screen capture implementation using Win32 GDI
 pub struct WindowsScreenCapture {
     display_id: u32,
-    sequence: u64,
 }
 
 impl WindowsScreenCapture {
@@ -27,15 +26,13 @@ impl WindowsScreenCapture {
         debug!("Initializing Windows screen capture");
         Ok(Self {
             display_id: 0,
-            sequence: 0,
         })
     }
 }
 
 #[async_trait]
 impl ScreenCapture for WindowsScreenCapture {
-    async fn capture(&mut self) -> Result<ScreenFrame, CaptureError> {
-        let (width, height, raw_bgra) = tokio::task::spawn_blocking(move || -> Result<(u32, u32, Vec<u8>), CaptureError> {
+    async fn capture_into(&mut self, frame: &mut ScreenFrame) -> Result<(), CaptureError> {
             unsafe {
                 let hdc_screen = GetDC(HWND::default());
                 if hdc_screen.is_invalid() {
@@ -98,15 +95,14 @@ impl ScreenCapture for WindowsScreenCapture {
                     bmiColors: [windows::Win32::Graphics::Gdi::RGBQUAD::default(); 1],
                 };
                 
-                let buffer_size = (width * height * 4) as usize;
-                let mut buffer: Vec<u8> = vec![0; buffer_size];
+                frame.data.resize(width as usize * height as usize * 4, 0);
                 
                 let dib_res = GetDIBits(
                     hdc_mem,
                     hbm_screen,
                     0,
                     height as u32,
-                    Some(buffer.as_mut_ptr() as *mut _),
+                    Some(frame.data.as_mut_ptr() as *mut _),
                     &mut bmi,
                     DIB_RGB_COLORS,
                 );
@@ -121,25 +117,9 @@ impl ScreenCapture for WindowsScreenCapture {
                     return Err(CaptureError::CaptureFailed("GetDIBits failed to copy pixels".into()));
                 }
                 
-                Ok((width as u32, height as u32, buffer))
+                (frame.width, frame.height, frame.format) = (width as u32, height as u32, PixelFormat::Bgra);
+                Ok(())
             }
-        }).await.map_err(|e| CaptureError::CaptureFailed(format!("Capture task join error: {}", e)))??;
-        
-        let timestamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as u64;
-            
-        self.sequence += 1;
-        
-        Ok(ScreenFrame {
-            sequence: self.sequence,
-            timestamp,
-            data: raw_bgra,
-            width,
-            height,
-            format: FrameFormat::Bgra,
-        })
     }
     
     async fn get_displays(&self) -> Result<Vec<DisplayInfo>, CaptureError> {

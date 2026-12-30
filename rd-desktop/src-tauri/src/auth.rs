@@ -1,6 +1,6 @@
 //! Session authentication.
 //!
-//! Two ways in, both tied to the DTLS certificates in use (`channel_binding`), so a hostile
+//! Three ways in, all tied to the DTLS certificates in use (`channel_binding`), so a hostile
 //! signaling server cannot sit in the middle:
 //!
 //! * **Password** (unattended): OPAQUE. The password never leaves the viewer, and an observer or
@@ -8,11 +8,14 @@
 //! * **Approval** (attended): both screens show a 6-digit code. The viewer commits to its nonce
 //!   before seeing the host's, so an interceptor gets a single 1-in-a-million try instead of
 //!   being able to search for certificates that produce matching codes.
+//! * **Resume**: after a lost connection, both ends prove that they know the key the host handed out
+//!   when the session started.
 
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use hmac::{Hmac, Mac};
 use opaque_ke::argon2::Argon2;
 use opaque_ke::rand::{rngs::OsRng, RngCore};
 use opaque_ke::{
@@ -20,10 +23,7 @@ use opaque_ke::{
     ClientRegistrationFinishParameters, CredentialFinalization, CredentialRequest,
     CredentialResponse, ServerLogin, ServerLoginParameters, ServerRegistration, ServerSetup,
 };
-use rd_core::domain::{
-    models::SessionId,
-    ports::{ProtocolMessage, Transport},
-};
+use rd_core::{ProtocolMessage, SessionPermissions, Transport, PROTOCOL_VERSION};
 use sha2::{Digest, Sha256};
 use tracing::{info, warn};
 
@@ -168,6 +168,24 @@ fn verification_code(binding: &[u8; 32], viewer_nonce: &Nonce, host_nonce: &Nonc
     format!("{:03} {:03}", n / 1000, n % 1000)
 }
 
+// --- Resuming ----------------------------------------------------------------
+
+pub type ResumeKey = [u8; 32];
+
+pub fn new_resume_key() -> ResumeKey {
+    random_nonce()
+}
+
+/// The certificates, and so `binding`, are new for each connection: a proof works only once. The
+/// role keeps one side from echoing the other's proof.
+fn resume_mac(key: &ResumeKey, role: &str, binding: &[u8; 32]) -> Hmac<Sha256> {
+    let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("any key length works");
+    mac.update(b"rd-resume-v1");
+    mac.update(role.as_bytes());
+    mac.update(binding);
+    mac
+}
+
 // --- Handshake ---------------------------------------------------------------
 
 #[derive(Debug, PartialEq, Eq)]
@@ -176,19 +194,32 @@ pub enum HostAuth {
     Password,
     /// The local user must decide; show them this code.
     NeedsApproval { code: String },
+    /// The viewer of the current session is back on a new connection.
+    Resumed,
 }
+
+/// What the host accepts right now
+pub struct HostPolicy<'a> {
+    pub verifier: Option<Arc<PasswordVerifier>>,
+    pub throttle: &'a Mutex<Throttle>,
+    /// Key of the session that may be resumed
+    pub resume_key: Option<ResumeKey>,
+    /// No new session is possible
+    pub busy: bool,
+}
+
+pub const BUSY: &str = "The other device is already in a session";
 
 /// Host side. On error the viewer has been told why and the connection should be closed.
 pub async fn authenticate_viewer<T: Transport>(
     transport: &mut T,
     binding: &[u8; 32],
-    verifier: Option<Arc<PasswordVerifier>>,
-    throttle: &Mutex<Throttle>,
+    policy: HostPolicy<'_>,
 ) -> Result<HostAuth, String> {
-    let result = host_handshake(transport, binding, verifier, throttle).await;
+    let result = host_handshake(transport, binding, policy).await;
     if let Err(reason) = &result {
         warn!("Viewer not authenticated: {}", reason);
-        end_session(transport, reason).await;
+        refuse(transport, reason).await;
     }
     result
 }
@@ -196,13 +227,21 @@ pub async fn authenticate_viewer<T: Transport>(
 async fn host_handshake<T: Transport>(
     transport: &mut T,
     binding: &[u8; 32],
-    verifier: Option<Arc<PasswordVerifier>>,
-    throttle: &Mutex<Throttle>,
+    policy: HostPolicy<'_>,
 ) -> Result<HostAuth, String> {
+    check_version(transport).await?;
     match receive(transport).await? {
+        ProtocolMessage::Resume { proof } => {
+            let key = policy.resume_key.ok_or(SESSION_OVER)?;
+            resume_mac(&key, "viewer", binding).verify_slice(&proof).map_err(|_| SESSION_OVER)?;
+            let proof = resume_mac(&key, "host", binding).finalize().into_bytes().into();
+            send(transport, ProtocolMessage::ResumeAccepted { proof }).await?;
+            Ok(HostAuth::Resumed)
+        }
+        _ if policy.busy => Err(BUSY.into()),
         ProtocolMessage::PasswordStart { message } => {
-            let verifier = verifier.ok_or("Password access is not enabled on the other device")?;
-            lock(throttle).begin(Instant::now()).map_err(|wait| {
+            let verifier = policy.verifier.ok_or("Password access is not enabled on the other device")?;
+            lock(policy.throttle).begin(Instant::now()).map_err(|wait| {
                 format!("Too many password attempts. Try again in {} seconds", wait.as_secs() + 1)
             })?;
             let (state, challenge) = verifier.start(&message, binding).ok_or("Invalid password request")?;
@@ -214,7 +253,7 @@ async fn host_handshake<T: Transport>(
             CredentialFinalization::deserialize(&message)
                 .and_then(|m| state.finish(m, server_parameters(binding)))
                 .map_err(|_| "Wrong password")?;
-            lock(throttle).succeeded();
+            lock(policy.throttle).succeeded();
             info!("Viewer authenticated by password");
             Ok(HostAuth::Password)
         }
@@ -229,10 +268,21 @@ async fn host_handshake<T: Transport>(
             }
             Ok(HostAuth::NeedsApproval { code: verification_code(binding, &viewer_nonce, &host_nonce) })
         }
-        ProtocolMessage::SessionRequest { .. } => {
-            Err("The app on this device is too old. Update it and try again".into())
-        }
         _ => Err("Unexpected message".into()),
+    }
+}
+
+const SESSION_OVER: &str = "The session has ended";
+
+/// Both sides begin with this, so that different versions fail with a clear message.
+async fn check_version<T: Transport>(transport: &mut T) -> Result<(), String> {
+    send(transport, ProtocolMessage::Hello { version: PROTOCOL_VERSION }).await?;
+    match receive(transport).await? {
+        ProtocolMessage::Hello { version: PROTOCOL_VERSION } => Ok(()),
+        ProtocolMessage::Hello { .. } => {
+            Err("The two devices run different versions of the app. Update both and try again".into())
+        }
+        other => Err(refusal(other)),
     }
 }
 
@@ -247,9 +297,24 @@ pub async fn wait_for_approval<T: Transport, A>(
         _ = transport.receive() => return None,
     };
     if answer.is_none() {
-        end_session(transport, "Connection declined by host").await;
+        refuse(transport, "The connection was declined").await;
     }
     answer
+}
+
+/// How the viewer gets in
+#[derive(Clone)]
+pub enum Credentials {
+    Password(String),
+    /// The host user decides
+    Approval,
+    Resume(ResumeKey),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Admission {
+    pub permissions: SessionPermissions,
+    pub resume_key: ResumeKey,
 }
 
 /// Viewer side: returns once the host has let us in. `on_code` receives the code to display
@@ -257,15 +322,14 @@ pub async fn wait_for_approval<T: Transport, A>(
 pub async fn authenticate_to_host<T: Transport>(
     transport: &mut T,
     binding: &[u8; 32],
-    password: Option<String>,
-    on_code: impl FnOnce(&str),
-) -> Result<(), String> {
-    let wait = match password {
-        Some(password) => {
-            prove_password(transport, binding, password).await?;
-            STEP_TIMEOUT
-        }
-        None => {
+    credentials: Credentials,
+    on_code: impl FnOnce(String),
+) -> Result<Admission, String> {
+    check_version(transport).await?;
+    let mut wait = STEP_TIMEOUT;
+    match credentials {
+        Credentials::Password(password) => prove_password(transport, binding, password).await?,
+        Credentials::Approval => {
             let nonce = random_nonce();
             send(transport, ProtocolMessage::VerifyCommit { commitment: commitment(&nonce) }).await?;
             let host_nonce = match receive(transport).await? {
@@ -273,12 +337,22 @@ pub async fn authenticate_to_host<T: Transport>(
                 other => return Err(refusal(other)),
             };
             send(transport, ProtocolMessage::VerifyNonce { nonce }).await?;
-            on_code(&verification_code(binding, &nonce, &host_nonce));
-            APPROVAL_TIMEOUT + STEP_TIMEOUT
+            on_code(verification_code(binding, &nonce, &host_nonce));
+            wait += APPROVAL_TIMEOUT;
         }
-    };
+        Credentials::Resume(key) => {
+            let proof = resume_mac(&key, "viewer", binding).finalize().into_bytes().into();
+            send(transport, ProtocolMessage::Resume { proof }).await?;
+            match receive(transport).await? {
+                ProtocolMessage::ResumeAccepted { proof } => resume_mac(&key, "host", binding)
+                    .verify_slice(&proof)
+                    .map_err(|_| "The other device could not prove its identity")?,
+                other => return Err(refusal(other)),
+            }
+        }
+    }
     match receive_within(transport, wait).await? {
-        ProtocolMessage::SessionCreated { .. } => Ok(()),
+        ProtocolMessage::SessionStarted { permissions, resume_key } => Ok(Admission { permissions, resume_key }),
         other => Err(refusal(other)),
     }
 }
@@ -307,7 +381,7 @@ async fn prove_password<T: Transport>(transport: &mut T, binding: &[u8; 32], pas
         Some(message) => send(transport, ProtocolMessage::PasswordFinish { message }).await,
         None => {
             // Also the result when someone intercepts the connection
-            end_session(transport, "Wrong password").await;
+            refuse(transport, "Wrong password").await;
             Err("Wrong password".into())
         }
     }
@@ -315,7 +389,7 @@ async fn prove_password<T: Transport>(transport: &mut T, binding: &[u8; 32], pas
 
 fn refusal(message: ProtocolMessage) -> String {
     match message {
-        ProtocolMessage::SessionEnd { reason, .. } => reason,
+        ProtocolMessage::SessionEnd { reason } => reason,
         _ => "Unexpected answer from the other device".into(),
     }
 }
@@ -335,10 +409,9 @@ async fn receive_within<T: Transport>(transport: &mut T, limit: Duration) -> Res
     }
 }
 
-async fn end_session<T: Transport>(transport: &mut T, reason: &str) {
-    let _ = transport
-        .send(ProtocolMessage::SessionEnd { session_id: SessionId::new(), reason: reason.into() })
-        .await;
+/// Tell the other device why the connection ends
+pub async fn refuse<T: Transport>(transport: &mut T, reason: &str) {
+    let _ = transport.send(ProtocolMessage::SessionEnd { reason: reason.into() }).await;
 }
 
 pub fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -380,7 +453,7 @@ pub mod storage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rd_core::domain::error::TransportError;
+    use rd_core::TransportError;
     use std::sync::LazyLock;
     use tokio::sync::mpsc;
 
@@ -407,50 +480,58 @@ mod tests {
         async fn receive(&mut self) -> Result<ProtocolMessage, TransportError> {
             self.rx.recv().await.ok_or(TransportError::Closed)
         }
-        async fn close(&mut self) -> Result<(), TransportError> {
-            Ok(())
-        }
-        fn is_connected(&self) -> bool {
-            true
-        }
+    }
+
+    const ADMISSION: Admission = Admission {
+        permissions: SessionPermissions { input: true, clipboard: true, files: true, audio: false },
+        resume_key: [5; 32],
+    };
+
+    fn policy(verifier: Option<Arc<PasswordVerifier>>, throttle: &Mutex<Throttle>) -> HostPolicy<'_> {
+        HostPolicy { verifier, throttle, resume_key: None, busy: false }
+    }
+
+    fn password(password: &str) -> Credentials {
+        Credentials::Password(password.into())
     }
 
     /// Run both sides; the host accepts whatever passes authentication.
     async fn run(
-        password: Option<&str>,
-        verifier: Option<Arc<PasswordVerifier>>,
-        throttle: &Mutex<Throttle>,
+        credentials: Credentials,
+        policy: HostPolicy<'_>,
         viewer_binding: [u8; 32],
-    ) -> (Result<HostAuth, String>, Result<(), String>, Option<String>) {
+    ) -> (Result<HostAuth, String>, Result<Admission, String>, Option<String>) {
         let (mut host, mut viewer) = pipe();
         let mut shown = None;
         let host_side = async {
-            let result = authenticate_viewer(&mut host, &BINDING, verifier, throttle).await;
+            let result = authenticate_viewer(&mut host, &BINDING, policy).await;
             if result.is_ok() {
-                send(&mut host, ProtocolMessage::SessionCreated { session_id: SessionId::new(), endpoint: "p2p".into() })
-                    .await
-                    .unwrap();
+                let Admission { permissions, resume_key } = ADMISSION;
+                send(&mut host, ProtocolMessage::SessionStarted { permissions, resume_key }).await.unwrap();
             }
             result
         };
-        let viewer_side = authenticate_to_host(&mut viewer, &viewer_binding, password.map(Into::into), |c| {
-            shown = Some(c.to_string())
-        });
+        let viewer_side =
+            authenticate_to_host(&mut viewer, &viewer_binding, credentials, |code| shown = Some(code));
         let (h, v) = tokio::join!(host_side, viewer_side);
         (h, v, shown)
+    }
+
+    async fn hello(pipe: &mut Pipe) {
+        pipe.send(ProtocolMessage::Hello { version: PROTOCOL_VERSION }).await.unwrap();
     }
 
     #[tokio::test]
     async fn password_login() {
         let throttle = Mutex::default();
-        let (h, v, _) = run(Some("correct horse"), Some(VERIFIER.clone()), &throttle, BINDING).await;
-        assert_eq!((h, v), (Ok(HostAuth::Password), Ok(())));
+        let (h, v, _) = run(password("correct horse"), policy(Some(VERIFIER.clone()), &throttle), BINDING).await;
+        assert_eq!((h, v), (Ok(HostAuth::Password), Ok(ADMISSION)));
 
-        let (h, v, _) = run(Some("wrong horse"), Some(VERIFIER.clone()), &throttle, BINDING).await;
+        let (h, v, _) = run(password("wrong horse"), policy(Some(VERIFIER.clone()), &throttle), BINDING).await;
         assert!(h.is_err());
         assert_eq!(v, Err("Wrong password".into()));
 
-        let (h, v, _) = run(Some("correct horse"), None, &throttle, BINDING).await;
+        let (h, v, _) = run(password("correct horse"), policy(None, &throttle), BINDING).await;
         assert!(h.is_err());
         assert!(v.unwrap_err().contains("not enabled"));
     }
@@ -458,7 +539,7 @@ mod tests {
     #[tokio::test]
     async fn correct_password_fails_when_intercepted() {
         // Different certificates on the two legs give the two ends different bindings
-        let (h, v, _) = run(Some("correct horse"), Some(VERIFIER.clone()), &Mutex::default(), [8; 32]).await;
+        let (h, v, _) = run(password("correct horse"), policy(Some(VERIFIER.clone()), &Mutex::default()), [8; 32]).await;
         assert!(h.is_err() && v.is_err());
     }
 
@@ -466,7 +547,7 @@ mod tests {
     async fn verifier_survives_storage() {
         let bytes = VERIFIER.to_bytes();
         let restored = Arc::new(PasswordVerifier::from_bytes(&bytes).unwrap());
-        let (h, ..) = run(Some("correct horse"), Some(restored), &Mutex::default(), BINDING).await;
+        let (h, ..) = run(password("correct horse"), policy(Some(restored), &Mutex::default()), BINDING).await;
         assert_eq!(h, Ok(HostAuth::Password));
         for bad in [&b""[..], &bytes[..2], &bytes[..bytes.len() - 1], &[2, 0, 0]] {
             assert!(PasswordVerifier::from_bytes(bad).is_none());
@@ -480,13 +561,14 @@ mod tests {
         let throttle = Mutex::default();
         for _ in 0..Throttle::FREE_ATTEMPTS {
             let (mut host, mut viewer) = pipe();
+            hello(&mut viewer).await;
             let start = ClientLogin::<Suite>::start(&mut OsRng, b"guess").unwrap().message.serialize().to_vec();
             viewer.send(ProtocolMessage::PasswordStart { message: start }).await.unwrap();
             drop(viewer.tx);
-            assert!(authenticate_viewer(&mut host, &BINDING, Some(VERIFIER.clone()), &throttle).await.is_err());
+            assert!(authenticate_viewer(&mut host, &BINDING, policy(Some(VERIFIER.clone()), &throttle)).await.is_err());
         }
         // Even the right password has to wait now
-        let (h, v, _) = run(Some("correct horse"), Some(VERIFIER.clone()), &throttle, BINDING).await;
+        let (h, v, _) = run(password("correct horse"), policy(Some(VERIFIER.clone()), &throttle), BINDING).await;
         assert!(h.is_err());
         assert!(v.unwrap_err().contains("Too many"));
     }
@@ -512,21 +594,22 @@ mod tests {
 
     #[tokio::test]
     async fn codes_match_only_without_interception() {
-        let (h, v, code) = run(None, None, &Mutex::default(), BINDING).await;
-        assert_eq!(v, Ok(()));
+        let (h, v, code) = run(Credentials::Approval, policy(None, &Mutex::default()), BINDING).await;
+        assert_eq!(v, Ok(ADMISSION));
         assert_eq!(h, Ok(HostAuth::NeedsApproval { code: code.clone().unwrap() }));
         assert_eq!(code.unwrap().len(), 7);
 
-        let (h, _, code) = run(None, None, &Mutex::default(), [8; 32]).await;
+        let (h, _, code) = run(Credentials::Approval, policy(None, &Mutex::default()), [8; 32]).await;
         assert_ne!(h, Ok(HostAuth::NeedsApproval { code: code.unwrap() }));
     }
 
     #[tokio::test]
     async fn viewer_cannot_change_its_nonce_after_committing() {
         let (mut host, mut viewer) = pipe();
+        hello(&mut viewer).await;
         viewer.send(ProtocolMessage::VerifyCommit { commitment: commitment(&[1; 32]) }).await.unwrap();
         viewer.send(ProtocolMessage::VerifyNonce { nonce: [2; 32] }).await.unwrap();
-        assert!(authenticate_viewer(&mut host, &BINDING, None, &Mutex::default()).await.is_err());
+        assert!(authenticate_viewer(&mut host, &BINDING, policy(None, &Mutex::default())).await.is_err());
     }
 
     #[tokio::test]
@@ -541,15 +624,52 @@ mod tests {
     #[tokio::test]
     async fn skipping_authentication_is_refused() {
         for first in [
-            ProtocolMessage::SessionRequest { target_device: "x".into() },
+            ProtocolMessage::SelectDisplay { display_id: 0 },
+            ProtocolMessage::Resume { proof: [0; 32] },
             ProtocolMessage::ClipboardSync { text: "x".into() },
             ProtocolMessage::PasswordFinish { message: vec![] },
             ProtocolMessage::PasswordStart { message: vec![1, 2, 3] },
         ] {
             let (mut host, mut viewer) = pipe();
+            hello(&mut viewer).await;
             viewer.send(first).await.unwrap();
-            assert!(authenticate_viewer(&mut host, &BINDING, Some(VERIFIER.clone()), &Mutex::default()).await.is_err());
+            assert!(authenticate_viewer(&mut host, &BINDING, policy(Some(VERIFIER.clone()), &Mutex::default())).await.is_err());
+            assert!(matches!(viewer.receive().await, Ok(ProtocolMessage::Hello { .. })));
             assert!(matches!(viewer.receive().await, Ok(ProtocolMessage::SessionEnd { .. })));
         }
+    }
+
+    #[tokio::test]
+    async fn sessions_resume_only_with_the_right_key_on_the_same_connection() {
+        let throttle = Mutex::default();
+        let resumable = |key| HostPolicy { resume_key: key, busy: true, ..policy(None, &throttle) };
+        let (h, v, _) = run(Credentials::Resume([5; 32]), resumable(Some([5; 32])), BINDING).await;
+        assert_eq!((h, v), (Ok(HostAuth::Resumed), Ok(ADMISSION)));
+
+        for (key, binding) in [(Some([6; 32]), BINDING), (None, BINDING), (Some([5; 32]), [8; 32])] {
+            let (h, v, _) = run(Credentials::Resume([5; 32]), resumable(key), binding).await;
+            assert!(h.is_err() && v.is_err());
+        }
+
+        // A host that does not know the key cannot pretend to
+        let (mut host, mut viewer) = pipe();
+        hello(&mut host).await;
+        host.send(ProtocolMessage::ResumeAccepted { proof: [0; 32] }).await.unwrap();
+        let result = authenticate_to_host(&mut viewer, &BINDING, Credentials::Resume([5; 32]), |_| ()).await;
+        assert!(result.is_err());
+    }
+
+    #[tokio::test]
+    async fn busy_hosts_and_other_versions_say_so() {
+        let throttle = Mutex::default();
+        let busy = HostPolicy { busy: true, ..policy(Some(VERIFIER.clone()), &throttle) };
+        let (_, v, _) = run(password("correct horse"), busy, BINDING).await;
+        assert_eq!(v, Err(BUSY.into()));
+        assert_eq!(lock(&throttle).failures, 0);
+
+        let (mut host, mut viewer) = pipe();
+        host.send(ProtocolMessage::Hello { version: PROTOCOL_VERSION + 1 }).await.unwrap();
+        let result = authenticate_to_host(&mut viewer, &BINDING, Credentials::Approval, |_| ()).await;
+        assert!(result.unwrap_err().contains("different versions"));
     }
 }

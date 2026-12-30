@@ -1,5 +1,5 @@
 //! Signaling client for WebRTC connection establishment
-//! 
+//!
 //! Connects to the signaling server via WebSocket to exchange
 //! SDP offers/answers and ICE candidates.
 
@@ -15,7 +15,7 @@ use url::Url;
 
 use super::AbortOnDrop;
 
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// The server pings every 20 seconds; a longer silence means the connection is dead.
 const SERVER_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -24,7 +24,13 @@ const SERVER_TIMEOUT: Duration = Duration::from_secs(60);
 #[serde(tag = "type")]
 pub enum SignalMessage {
     Register { peer_id: String, token: String },
-    Offer { peer_id: String, sdp: String },
+    Offer {
+        peer_id: String,
+        sdp: String,
+        /// For the device that receives the offer; the server fills it in
+        #[serde(default)]
+        ice_servers: Vec<IceServer>,
+    },
     Answer { peer_id: String, sdp: String },
     IceCandidate { 
         peer_id: String, 
@@ -32,12 +38,32 @@ pub enum SignalMessage {
         sdp_mid: Option<String>,
         sdp_mline_index: Option<u16>,
     },
-    Registered { peer_id: String },
+    Registered {
+        peer_id: String,
+        #[serde(default)]
+        ice_servers: Vec<IceServer>,
+    },
     Error {
         #[serde(default)]
         code: ErrorCode,
         message: String,
     },
+}
+
+/// STUN or TURN server to use, with credentials that expire
+#[derive(Clone, Serialize, Deserialize)]
+pub struct IceServer {
+    pub urls: Vec<String>,
+    #[serde(default)]
+    pub username: String,
+    #[serde(default)]
+    pub credential: String,
+}
+
+impl std::fmt::Debug for IceServer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "IceServer({:?})", self.urls)
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,6 +72,7 @@ pub enum ErrorCode {
     Other,
     IdTaken,
     PeerNotFound,
+    TooManyRequests,
 }
 
 /// Failures the user can act on
@@ -59,6 +86,8 @@ pub enum ConnectError {
     IdTaken,
     #[error("No device with this ID is online")]
     PeerNotFound,
+    #[error("Too many attempts. Wait a few minutes and try again")]
+    TooManyRequests,
     #[error("The signaling server reported: {0}")]
     Server(String),
     #[error("The other device did not answer")]
@@ -81,6 +110,7 @@ impl SignalSender {
 pub struct SignalingClient {
     tx: SignalSender,
     rx: mpsc::Receiver<SignalMessage>,
+    ice_servers: Vec<IceServer>,
     _io: AbortOnDrop,
 }
 
@@ -146,6 +176,7 @@ impl SignalingClient {
         let mut client = Self {
             tx: SignalSender(outgoing_tx),
             rx: incoming_rx,
+            ice_servers: Vec::new(),
             _io: AbortOnDrop(io),
         };
         client.tx.send(SignalMessage::Register {
@@ -154,11 +185,19 @@ impl SignalingClient {
         }).await?;
         
         match timeout(CONNECT_TIMEOUT, client.recv()).await {
-            Ok(Ok(SignalMessage::Registered { .. })) => Ok(client),
+            Ok(Ok(SignalMessage::Registered { ice_servers, .. })) => {
+                client.ice_servers = ice_servers;
+                Ok(client)
+            }
             Ok(Ok(other)) => Err(ConnectError::Server(format!("unexpected reply {:?}", other))),
             Ok(Err(e)) => Err(e),
             Err(_) => Err(ConnectError::ServerUnreachable("timed out".into())),
         }
+    }
+    
+    /// Servers for a connection made right after registering
+    pub fn ice_servers(&self) -> &[IceServer] {
+        &self.ice_servers
     }
     
     pub fn sender(&self) -> SignalSender {
@@ -170,6 +209,7 @@ impl SignalingClient {
         match self.rx.recv().await {
             Some(SignalMessage::Error { code: ErrorCode::IdTaken, .. }) => Err(ConnectError::IdTaken),
             Some(SignalMessage::Error { code: ErrorCode::PeerNotFound, .. }) => Err(ConnectError::PeerNotFound),
+            Some(SignalMessage::Error { code: ErrorCode::TooManyRequests, .. }) => Err(ConnectError::TooManyRequests),
             Some(SignalMessage::Error { message, .. }) => Err(ConnectError::Server(message)),
             Some(msg) => Ok(msg),
             None => Err(ConnectError::ServerLost),

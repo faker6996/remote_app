@@ -5,30 +5,24 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "WebRTC signaling server for remote desktop P2P connections"
+description = "Signaling server that introduces Remote Desktop devices to each other"
 
 [dependencies]
-# Async runtime
-tokio = { version = "1", features = ["full"] }
-
-# WebSocket
+tokio = { workspace = true }
+tokio-util = { version = "0.7", features = ["rt"] }
 axum = { version = "0.7", features = ["ws"] }
-
-# JSON
-serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
-
-# Utilities
-uuid = { version = "1", features = ["v4", "serde"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
 dashmap = "5"
-rand = "0.8"
-tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+# Short-lived TURN credentials
+hmac = "0.12"
+sha1 = "0.10"
+base64 = "0.22"
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 futures-util = "0.3"
 tokio-tungstenite = "0.21"
-
-[[bin]]
-name = "rd-signaling"
-path = "src/main.rs"

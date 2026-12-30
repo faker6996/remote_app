@@ -1,11 +1,17 @@
-pub mod protocol;
-pub mod quic;
-pub mod webrtc;
+//! Direct connection between two devices over WebRTC data channels.
 
-pub use protocol::*;
-pub use quic::{QuicClient, QuicServer, QuicTransport};
-pub use webrtc::{WebRTCTransport, SignalingClient};
+mod fragment;
+mod signaling;
+mod transport;
 
-// Re-export core Transport trait
-pub use rd_core::domain::ports::Transport;
+pub use signaling::{ConnectError, SignalingClient};
+pub use transport::{HostListener, Offer, WebRTCTransport};
 
+/// Aborts the task when dropped.
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}

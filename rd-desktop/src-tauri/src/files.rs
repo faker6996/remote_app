@@ -6,15 +6,24 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use tokio::fs::{File, OpenOptions};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{mpsc, Mutex};
+use tokio::time::timeout;
+
+use rd_core::{Channel, ProtocolMessage};
+use rd_transport::WebRTCTransport;
 
 /// Largest file we agree to receive.
-pub const MAX_FILE_SIZE: u64 = 4 * 1024 * 1024 * 1024;
-/// Largest chunk we accept; the sender uses 32 KB.
+pub const MAX_FILE_SIZE: u64 = 64 * 1024 * 1024 * 1024;
+/// Largest chunk we accept
 const MAX_CHUNK_SIZE: usize = 64 * 1024;
+/// Chunks we send. They fit into one packet.
+const CHUNK_SIZE: usize = 32_000;
+/// Data waiting in the network queue. More would delay input that goes the same way.
+const MAX_QUEUED: usize = 128 * 1024;
 /// Offers waiting for an answer plus files being received, per session.
 const MAX_INCOMING: usize = 8;
 const MAX_TRANSFER_ID_LEN: usize = 64;
@@ -54,7 +63,8 @@ struct PartFile {
     file: File,
     path: PathBuf,
     written: u64,
-    next_chunk: u32,
+    /// Last reported progress
+    percent: Option<u32>,
     finished: bool,
 }
 
@@ -127,7 +137,7 @@ impl FileTransfers {
         }
         match create_unique(&self.dir, &format!("{}.part", entry.file_name)).await {
             Ok((file, path)) => {
-                entry.part = Some(PartFile { file, path, written: 0, next_chunk: 0, finished: false });
+                entry.part = Some(PartFile { file, path, written: 0, percent: None, finished: false });
                 Ok(())
             }
             Err(e) => {
@@ -137,18 +147,15 @@ impl FileTransfers {
         }
     }
 
-    /// Append a chunk. `Ok(None)` means the transfer is unknown (e.g. already dropped).
-    pub async fn chunk(&self, id: &str, index: u32, data: &[u8]) -> Result<Option<Progress>, Failure> {
+    /// Append a chunk. Returns the progress if there is any to show.
+    pub async fn chunk(&self, id: &str, data: &[u8]) -> Result<Option<Progress>, Failure> {
         let mut incoming = self.incoming.lock().await;
+        // Unknown transfers were dropped before
         let Some(entry) = incoming.get_mut(id) else {
             return Ok(None);
         };
-        match write_chunk(entry, index, data).await {
-            Ok(()) => {
-                let written = entry.part.as_ref().map_or(0, |p| p.written);
-                let percent = if entry.size == 0 { 100 } else { (written * 100 / entry.size) as u32 };
-                Ok(Some(Progress { file_name: entry.file_name.clone(), percent }))
-            }
+        match write_chunk(entry, data).await {
+            Ok(percent) => Ok(percent.map(|percent| Progress { file_name: entry.file_name.clone(), percent })),
             Err(reason) => {
                 let file_name = entry.file_name.clone();
                 incoming.remove(id);
@@ -200,12 +207,9 @@ impl FileTransfers {
     }
 }
 
-async fn write_chunk(entry: &mut Incoming, index: u32, data: &[u8]) -> Result<(), String> {
+/// Returns the new percentage if it changed.
+async fn write_chunk(entry: &mut Incoming, data: &[u8]) -> Result<Option<u32>, String> {
     let part = entry.part.as_mut().ok_or("data sent before the file was accepted")?;
-    // The data channel is ordered and reliable, so anything else is a broken or hostile peer.
-    if index != part.next_chunk {
-        return Err("chunk out of order".into());
-    }
     if data.is_empty() || data.len() > MAX_CHUNK_SIZE {
         return Err("invalid chunk size".into());
     }
@@ -214,8 +218,94 @@ async fn write_chunk(entry: &mut Incoming, index: u32, data: &[u8]) -> Result<()
     }
     part.file.write_all(data).await.map_err(|e| format!("write failed: {e}"))?;
     part.written += data.len() as u64;
-    part.next_chunk += 1;
-    Ok(())
+    let percent = Some((part.written * 100 / entry.size) as u32);
+    Ok((std::mem::replace(&mut part.percent, percent) != percent).then_some(percent).flatten())
+}
+
+/// Send a file from disk. Returns once the other device has saved it.
+pub async fn send(
+    transport: &WebRTCTransport,
+    files: &FileTransfers,
+    path: &Path,
+    mut on_progress: impl FnMut(&str, u32),
+) -> Result<(), String> {
+    let id = format!("{:016x}", rand::random::<u64>());
+    let mut events = files.track_outgoing(&id).await;
+    let result = send_contents(transport, &id, path, &mut events, |percent| on_progress(&id, percent)).await;
+    files.untrack_outgoing(&id).await;
+    result
+}
+
+async fn send_contents(
+    transport: &WebRTCTransport,
+    id: &str,
+    path: &Path,
+    events: &mut mpsc::UnboundedReceiver<OutgoingEvent>,
+    mut on_progress: impl FnMut(u32),
+) -> Result<(), String> {
+    const ANSWER_TIMEOUT: Duration = Duration::from_secs(60);
+    const DISCONNECTED: &str = "The connection was closed";
+    let transfer_id = || id.to_string();
+    let send = |message| async move { transport.send_msg(&message).await.map_err(|_| DISCONNECTED.to_string()) };
+    let cannot_read = |e: std::io::Error| format!("Cannot read the file: {e}");
+
+    let mut file = File::open(path).await.map_err(cannot_read)?;
+    let metadata = file.metadata().await.map_err(cannot_read)?;
+    if !metadata.is_file() {
+        return Err("This is not a file".into());
+    }
+    let size = metadata.len();
+    if size > MAX_FILE_SIZE {
+        return Err("The file is too large".into());
+    }
+    let file_name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    send(ProtocolMessage::FileTransferRequest { transfer_id: transfer_id(), file_name, file_size: size }).await?;
+
+    match timeout(ANSWER_TIMEOUT, events.recv()).await {
+        Ok(Some(OutgoingEvent::Accepted)) => {}
+        Ok(Some(_)) => return Err("The other device declined the file".into()),
+        Ok(None) => return Err(DISCONNECTED.into()),
+        Err(_) => {
+            // Ending an unanswered offer withdraws it, which closes the prompt on the other side.
+            let _ = send(ProtocolMessage::FileTransferComplete { transfer_id: transfer_id() }).await;
+            return Err("The other device did not answer".into());
+        }
+    }
+
+    let mut sent = 0;
+    let mut shown = None;
+    while sent < size {
+        while transport.queued(Channel::Files).await > MAX_QUEUED {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        // Nothing is expected while sending, so any event or a closed channel means "stop".
+        match events.try_recv() {
+            Err(mpsc::error::TryRecvError::Empty) => {}
+            Ok(_) => return Err("The other device stopped the transfer".into()),
+            Err(_) => return Err(DISCONNECTED.into()),
+        }
+        let mut data = vec![0; CHUNK_SIZE.min((size - sent) as usize)];
+        if let Err(e) = file.read_exact(&mut data).await {
+            // Too little data makes the receiver drop the file
+            let _ = send(ProtocolMessage::FileTransferComplete { transfer_id: transfer_id() }).await;
+            return Err(cannot_read(e));
+        }
+        sent += data.len() as u64;
+        send(ProtocolMessage::FileChunk { transfer_id: transfer_id(), data }).await?;
+        let percent = (sent * 100 / size) as u32;
+        if shown.replace(percent) != Some(percent) {
+            on_progress(percent);
+        }
+    }
+    send(ProtocolMessage::FileTransferComplete { transfer_id: transfer_id() }).await?;
+
+    // Little is queued at this point, but the other disk may be slow
+    match timeout(Duration::from_secs(120), events.recv()).await {
+        Ok(Some(OutgoingEvent::Saved)) => Ok(()),
+        Ok(Some(_)) => Err("The other device could not save the file".into()),
+        Ok(None) => Err(DISCONNECTED.into()),
+        Err(_) => Err("The other device did not confirm the file".into()),
+    }
 }
 
 async fn finish(dir: &Path, mut entry: Incoming) -> Result<SavedFile, String> {
@@ -390,8 +480,8 @@ mod tests {
 
         assert_eq!(t.offer("1", "../a.txt", 5).await.unwrap(), "a.txt");
         t.respond("1", true).await.unwrap();
-        assert_eq!(t.chunk("1", 0, b"hel").await.unwrap().unwrap().percent, 60);
-        assert_eq!(t.chunk("1", 1, b"lo").await.unwrap().unwrap().percent, 100);
+        assert_eq!(t.chunk("1", b"hel").await.unwrap().unwrap().percent, 60);
+        assert_eq!(t.chunk("1", b"lo").await.unwrap().unwrap().percent, 100);
         let saved = t.complete("1").await.unwrap().unwrap();
 
         assert_eq!(saved.path, dir.0.join("a (1).txt"));
@@ -416,11 +506,11 @@ mod tests {
         let t = FileTransfers::new(dir.0.clone());
 
         t.offer("early", "a", 1).await.unwrap();
-        assert!(t.chunk("early", 0, b"x").await.is_err());
+        assert!(t.chunk("early", b"x").await.is_err());
 
         t.offer("declined", "b", 1).await.unwrap();
         t.respond("declined", false).await.unwrap();
-        assert_eq!(t.chunk("declined", 0, b"x").await, Ok(None));
+        assert_eq!(t.chunk("declined", b"x").await, Ok(None));
 
         t.offer("cancelled", "c", 0).await.unwrap();
         assert!(t.complete("cancelled").await.is_err());
@@ -434,15 +524,15 @@ mod tests {
         let dir = TempDir::new();
         let t = FileTransfers::new(dir.0.clone());
         let big = vec![0u8; MAX_CHUNK_SIZE + 1];
-        for (id, index, data) in [("order", 1, &b"x"[..]), ("overflow", 0, b"too long"), ("empty", 0, b""), ("big", 0, &big)] {
+        for (id, data) in [("overflow", &b"too long"[..]), ("empty", b""), ("big", &big)] {
             let size = if id == "big" { 1 << 20 } else { 4 };
             t.offer(id, id, size).await.unwrap();
             t.respond(id, true).await.unwrap();
-            assert!(t.chunk(id, index, data).await.is_err(), "{id}");
+            assert!(t.chunk(id, data).await.is_err(), "{id}");
         }
         t.offer("short", "short", 4).await.unwrap();
         t.respond("short", true).await.unwrap();
-        t.chunk("short", 0, b"ab").await.unwrap();
+        t.chunk("short", b"ab").await.unwrap();
         assert!(t.complete("short").await.is_err());
         assert!(dir.names().is_empty());
     }
@@ -465,7 +555,7 @@ mod tests {
         let t = FileTransfers::new(dir.0.clone());
         t.offer("in", "a", 4).await.unwrap();
         t.respond("in", true).await.unwrap();
-        t.chunk("in", 0, b"ab").await.unwrap();
+        t.chunk("in", b"ab").await.unwrap();
         assert_eq!(dir.names(), ["a.part"]);
         let mut rx = t.track_outgoing("out").await;
         assert!(t.notify_outgoing("out", OutgoingEvent::Accepted).await);

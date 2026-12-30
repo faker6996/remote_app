@@ -70,8 +70,20 @@ pub enum ProtocolMessage {
     VerifyNonce {
         nonce: [u8; 32],
     },
-    /// Host -> viewer: the session starts, or why not
-    AuthResult(Result<SessionPermissions, String>),
+    /// Viewer -> host: continue a session whose connection was lost, proving knowledge of its key
+    Resume {
+        proof: [u8; 32],
+    },
+    /// Host -> viewer: proves that the host knows the key as well
+    ResumeAccepted {
+        proof: [u8; 32],
+    },
+    /// Host -> viewer: the session starts. A refusal is a `SessionEnd` instead.
+    SessionStarted {
+        permissions: SessionPermissions,
+        /// Secret for `Resume`
+        resume_key: [u8; 32],
+    },
 
     // Session
     SessionEnd {
@@ -107,6 +119,8 @@ pub enum ProtocolMessage {
     },
     DisplayList {
         displays: Vec<DisplayInfo>,
+        /// The one on screen
+        selected: u32,
     },
     SelectDisplay {
         display_id: u32,

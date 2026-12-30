@@ -1,4 +1,6 @@
-use openh264::encoder::{Encoder, EncoderConfig, RateControlMode, UsageType};
+use openh264::encoder::{
+    BitRate, Complexity, Encoder, EncoderConfig, FrameRate, RateControlMode, UsageType, VuiConfig,
+};
 use openh264::formats::YUVSlices;
 use openh264::{OpenH264API, Timestamp};
 use openh264_sys2::{SBitrateInfo, ENCODER_OPTION_BITRATE, SPATIAL_LAYER_ALL};
@@ -22,16 +24,22 @@ pub struct H264Encoder {
 
 impl H264Encoder {
     pub fn new(bitrate: u32, max_fps: f32) -> Result<Self, CodecError> {
-        // More threads mean more slices, which costs quality; two are enough for 1080p30
-        let threads = std::thread::available_parallelism().map_or(1, |n| (n.get() / 2).clamp(1, 4));
         let config = EncoderConfig::new()
+            // For scrolling text this needs a seventh of the bandwidth of the camera mode
             .usage_type(UsageType::ScreenContentRealTime)
             .rate_control_mode(RateControlMode::Bitrate)
-            .set_bitrate_bps(bitrate)
-            .max_frame_rate(max_fps)
+            .bitrate(BitRate::from_bps(bitrate))
+            .max_frame_rate(FrameRate::from_hz(max_fps))
+            .complexity(Complexity::Low)
+            // Without this, decoders guess the colour matrix from the picture size
+            .vui(VuiConfig::bt709())
             // Frames are skipped before encoding, when the network falls behind
-            .enable_skip_frame(false)
-            .set_multiple_thread_idc(threads as u16);
+            .skip_frames(false)
+            // Not available for screen content
+            .adaptive_quantization(false)
+            .background_detection(false)
+            // More threads do not make the screen content mode faster
+            .num_threads(1);
         let encoder = Encoder::with_api_config(OpenH264API::from_source(), config).map_err(encoding_error)?;
         Ok(Self { encoder, bitrate, new_bitrate: None, want_keyframe: false, size: (0, 0), yuv: Vec::new() })
     }
@@ -117,7 +125,7 @@ impl H264Encoder {
             &frame.data,
             frame.width * 4,
             YuvRange::Limited,
-            YuvStandardMatrix::Bt601,
+            YuvStandardMatrix::Bt709,
             YuvConversionMode::Balanced,
         )
         .map_err(encoding_error)
@@ -153,8 +161,8 @@ mod tests {
             let decoded = decoder.decode(&data).unwrap().expect("a picture");
             let (w, h) = decoded.dimensions();
             assert_eq!((w, h), (width as usize & !1, height as usize & !1));
-            // Red 200, green 60, blue 30 in limited-range BT.601
-            for (plane, expected) in [(decoded.y(), 100), (decoded.u(), 94), (decoded.v(), 192)] {
+            // Red 200, green 60, blue 30 in limited-range BT.709
+            for (plane, expected) in [(decoded.y(), 91), (decoded.u(), 101), (decoded.v(), 191)] {
                 assert!(plane[0].abs_diff(expected) <= 3, "{} instead of {expected}", plane[0]);
             }
         }

@@ -1,53 +1,95 @@
-use std::sync::Arc;
-use tokio::sync::Mutex;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::Duration;
 
-/// Cross-platform clipboard manager supporting macOS, Windows, and Linux
-pub struct ClipboardManager {
-    last_text: Arc<Mutex<String>>,
+use tracing::{debug, warn};
+
+const POLL_INTERVAL: Duration = Duration::from_millis(400);
+/// Longer texts are not synchronised
+pub const MAX_TEXT_BYTES: usize = 1024 * 1024;
+
+type Callback = Box<dyn Fn(String) + Send>;
+
+enum Command {
+    SetText(String),
+    /// Report text copied on this device from now on
+    Watch(Option<Callback>),
 }
 
-impl ClipboardManager {
-    pub fn new() -> Self {
-        Self {
-            last_text: Arc::new(Mutex::new(String::new())),
+/// The system clipboard, handled by a thread of its own.
+///
+/// It lives as long as the app: on X11 a copied text only exists while the program that copied it
+/// still runs and answers for it.
+#[derive(Clone)]
+pub struct ClipboardService(mpsc::Sender<Command>);
+
+impl ClipboardService {
+    pub fn start() -> Self {
+        let (tx, rx) = mpsc::channel();
+        let spawned = std::thread::Builder::new().name("clipboard".into()).spawn(move || run(rx));
+        if let Err(e) = spawned {
+            warn!("Clipboard sharing is unavailable: {}", e);
+        }
+        Self(tx)
+    }
+
+    /// Put text from the other device on the clipboard. It is not reported back.
+    pub fn set_text(&self, text: String) {
+        if text.len() <= MAX_TEXT_BYTES {
+            let _ = self.0.send(Command::SetText(text));
         }
     }
 
-    /// Read current text from OS clipboard
-    pub fn read_text() -> Result<String, String> {
-        let mut clipboard = arboard::Clipboard::new()
-            .map_err(|e| format!("Failed to access clipboard: {}", e))?;
-        clipboard.get_text().map_err(|e| e.to_string())
+    /// Call `on_text` whenever the user copies something. What is on the clipboard already is not
+    /// reported: it may be private and was not copied for this session.
+    pub fn watch(&self, on_text: impl Fn(String) + Send + 'static) {
+        let _ = self.0.send(Command::Watch(Some(Box::new(on_text))));
     }
 
-    /// Write text to OS clipboard
-    pub fn write_text(text: &str) -> Result<(), String> {
-        let mut clipboard = arboard::Clipboard::new()
-            .map_err(|e| format!("Failed to access clipboard: {}", e))?;
-        clipboard.set_text(text.to_string()).map_err(|e| e.to_string())
+    pub fn unwatch(&self) {
+        let _ = self.0.send(Command::Watch(None));
     }
+}
 
-    /// Update the last known synchronized text so local listener doesn't bounce it back
-    pub async fn set_synced(&self, text: &str) {
-        let mut last = self.last_text.lock().await;
-        *last = text.to_string();
-    }
-
-    /// Check if current OS clipboard text is new (different from last synced text)
-    pub async fn get_new_text_if_changed(&self) -> Option<String> {
-        if let Ok(current) = Self::read_text() {
-            let mut last = self.last_text.lock().await;
-            if !current.is_empty() && *last != current {
-                *last = current.clone();
-                return Some(current);
+fn run(commands: mpsc::Receiver<Command>) {
+    let mut clipboard = None;
+    let mut known = String::new();
+    let mut watcher: Option<Callback> = None;
+    loop {
+        let command = if watcher.is_some() {
+            commands.recv_timeout(POLL_INTERVAL)
+        } else {
+            commands.recv().map_err(|_| RecvTimeoutError::Disconnected)
+        };
+        if clipboard.is_none() {
+            clipboard = arboard::Clipboard::new().inspect_err(|e| debug!("No clipboard: {}", e)).ok();
+        }
+        let Some(board) = &mut clipboard else {
+            if matches!(command, Err(RecvTimeoutError::Disconnected)) {
+                return;
             }
+            continue;
+        };
+        match command {
+            Ok(Command::SetText(text)) => {
+                if let Err(e) = board.set_text(&text) {
+                    warn!("Cannot write to the clipboard: {}", e);
+                }
+                known = text;
+            }
+            Ok(Command::Watch(callback)) => {
+                known = board.get_text().unwrap_or_default();
+                watcher = callback;
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                let Ok(text) = board.get_text() else { continue };
+                if text != known {
+                    known = text.clone();
+                    if let (Some(report), false) = (&watcher, text.is_empty() || text.len() > MAX_TEXT_BYTES) {
+                        report(text);
+                    }
+                }
+            }
+            Err(RecvTimeoutError::Disconnected) => return,
         }
-        None
-    }
-}
-
-impl Default for ClipboardManager {
-    fn default() -> Self {
-        Self::new()
     }
 }

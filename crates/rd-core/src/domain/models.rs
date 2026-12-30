@@ -34,6 +34,13 @@ impl ScreenFrame {
     pub fn is_valid(&self) -> bool {
         self.width > 0 && self.height > 0 && self.data.len() == self.width as usize * self.height as usize * 4
     }
+
+    /// Like `clone_from`, but keeps the buffer
+    pub fn copy_from(&mut self, other: &Self) {
+        self.data.clear();
+        self.data.extend_from_slice(&other.data);
+        (self.width, self.height, self.format) = (other.width, other.height, other.format);
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -44,6 +51,7 @@ pub enum PixelFormat {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum CodecType {
     Jpeg,
     H264,

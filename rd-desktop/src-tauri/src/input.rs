@@ -1,14 +1,11 @@
 //! Host side of remote input: injects the viewer's events and never leaves a key or button stuck.
 
-use std::sync::Arc;
 use std::time::Duration;
 
-use rd_core::domain::models::{InputEvent, KeyCode, MouseButton};
-use rd_core::domain::ports::InputInjector;
-use tokio::sync::Mutex;
-use tracing::error;
-
-type SharedInjector = Arc<Mutex<dyn InputInjector>>;
+use rd_core::{InputEvent, InputInjector, KeyCode, MouseButton};
+use tokio::sync::mpsc;
+use tokio::time::Instant;
+use tracing::{error, warn};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Held {
@@ -27,11 +24,34 @@ impl Held {
 
 /// While something is held down, the viewer sends an event at least every second. After this long
 /// without any, the connection is probably lost, long before it times out.
-pub const HOLD_TIMEOUT: Duration = Duration::from_secs(3);
+const HOLD_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// One session's input. Dropping it releases everything the viewer still holds down.
-pub struct SessionInput {
-    injector: SharedInjector,
+/// Inject events until the session drops the sender, then release everything still held down.
+pub async fn run(injector: Box<dyn InputInjector>, mut events: mpsc::Receiver<InputEvent>) {
+    let mut input = SessionInput { injector, held: Vec::new() };
+    let mut last_event = Instant::now();
+    loop {
+        let event = if input.held.is_empty() {
+            events.recv().await
+        } else {
+            match tokio::time::timeout_at(last_event + HOLD_TIMEOUT, events.recv()).await {
+                Ok(event) => event,
+                Err(_) => {
+                    warn!("Viewer went silent while holding keys or buttons; releasing them");
+                    input.release_all().await;
+                    continue;
+                }
+            }
+        };
+        let Some(event) = event else { break };
+        last_event = Instant::now();
+        input.inject(event).await;
+    }
+    input.release_all().await;
+}
+
+struct SessionInput {
+    injector: Box<dyn InputInjector>,
     held: Vec<Held>,
 }
 
@@ -39,23 +59,21 @@ impl SessionInput {
     /// More than anyone can press at once; further presses are ignored.
     const MAX_HELD: usize = 32;
 
-    pub fn new(injector: SharedInjector) -> Self {
-        Self { injector, held: Vec::new() }
-    }
-
-    pub async fn inject(&mut self, event: InputEvent) {
+    async fn inject(&mut self, event: InputEvent) {
         if self.track(&event) {
-            inject(&self.injector, event).await;
+            self.inject_now(event).await;
         }
     }
 
-    pub fn is_holding(&self) -> bool {
-        !self.held.is_empty()
+    async fn release_all(&mut self) {
+        while let Some(item) = self.held.pop() {
+            self.inject_now(item.release()).await;
+        }
     }
 
-    pub async fn release_all(&mut self) {
-        while let Some(item) = self.held.pop() {
-            inject(&self.injector, item.release()).await;
+    async fn inject_now(&mut self, event: InputEvent) {
+        if let Err(e) = self.injector.inject(event).await {
+            error!("Failed to inject input event: {}", e);
         }
     }
 
@@ -89,36 +107,13 @@ impl SessionInput {
     }
 }
 
-impl Drop for SessionInput {
-    fn drop(&mut self) {
-        let held = std::mem::take(&mut self.held);
-        if held.is_empty() {
-            return;
-        }
-        let injector = self.injector.clone();
-        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            runtime.spawn(async move {
-                for item in held.into_iter().rev() {
-                    inject(&injector, item.release()).await;
-                }
-            });
-        }
-    }
-}
-
-async fn inject(injector: &SharedInjector, event: InputEvent) {
-    if let Err(e) = injector.lock().await.inject(event).await {
-        error!("Failed to inject input event: {}", e);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rd_core::domain::error::InjectionError;
-    use std::sync::Mutex as StdMutex;
+    use rd_core::InjectionError;
+    use std::sync::{Arc, Mutex};
 
-    struct Recorder(Arc<StdMutex<Vec<String>>>);
+    struct Recorder(Arc<Mutex<Vec<String>>>);
 
     #[async_trait::async_trait]
     impl InputInjector for Recorder {
@@ -134,66 +129,62 @@ mod tests {
         }
     }
 
-    fn session() -> (SessionInput, Arc<StdMutex<Vec<String>>>) {
-        let log = Arc::new(StdMutex::new(Vec::new()));
-        (SessionInput::new(Arc::new(Mutex::new(Recorder(log.clone())))), log)
-    }
-
     fn key(code: u32, pressed: bool) -> InputEvent {
         InputEvent::KeyPress { key: KeyCode(code), pressed }
     }
 
-    #[tokio::test]
-    async fn held_input_is_released_when_the_session_task_is_aborted() {
-        let (mut input, log) = session();
-        let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
-        let task = tokio::spawn(async move {
-            input.inject(key(29, true)).await;
-            input.inject(key(46, true)).await;
-            input.inject(key(46, false)).await;
-            input.inject(InputEvent::MouseButton { button: MouseButton::Left, pressed: true }).await;
-            let _ = ready_tx.send(());
-            std::future::pending::<()>().await;
-        });
-        ready_rx.await.unwrap();
-        task.abort();
-        let _ = task.await;
-        for _ in 0..10 {
-            tokio::task::yield_now().await;
+    const KEEP_ALIVE: InputEvent = InputEvent::MouseScroll { delta_x: 0, delta_y: 0 };
+
+    /// What gets injected for these events, until the session ends
+    async fn injected(events: impl IntoIterator<Item = InputEvent>) -> Vec<String> {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let (tx, rx) = mpsc::channel(200);
+        for event in events {
+            tx.try_send(event).unwrap();
         }
-        assert_eq!(*log.lock().unwrap(), ["+29", "+46", "-46", "+Left", "-Left", "-29"]);
+        drop(tx);
+        run(Box::new(Recorder(log.clone())), rx).await;
+        let log = log.lock().unwrap().clone();
+        log
+    }
+
+    #[tokio::test]
+    async fn held_input_is_released_when_the_session_ends() {
+        let button = InputEvent::MouseButton { button: MouseButton::Left, pressed: true };
+        let log = injected([key(29, true), key(46, true), key(46, false), KEEP_ALIVE, button]).await;
+        assert_eq!(log, ["+29", "+46", "-46", "+Left", "-Left", "-29"]);
     }
 
     #[tokio::test]
     async fn ignores_releases_of_keys_the_viewer_did_not_press_and_too_many_presses() {
-        let (mut input, log) = session();
-        input.inject(key(30, false)).await;
-        assert!(log.lock().unwrap().is_empty());
-        for code in 0..100 {
-            input.inject(key(code, true)).await;
-        }
-        assert_eq!(log.lock().unwrap().len(), SessionInput::MAX_HELD);
+        assert!(injected([key(30, false)]).await.is_empty());
+        let log = injected((0..100).map(|code| key(code, true))).await;
+        assert_eq!(log.iter().filter(|e| e.starts_with('+')).count(), SessionInput::MAX_HELD);
     }
 
-    #[tokio::test]
-    async fn release_all_lets_go_once_and_keepalives_are_not_injected() {
-        let (mut input, log) = session();
-        input.inject(key(29, true)).await;
-        input.inject(InputEvent::MouseScroll { delta_x: 0, delta_y: 0 }).await;
-        assert!(input.is_holding());
-        input.release_all().await;
-        assert!(!input.is_holding());
-        input.inject(key(29, false)).await;
+    #[tokio::test(start_paused = true)]
+    async fn silence_releases_held_keys_but_keep_alives_do_not() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let (tx, rx) = mpsc::channel(10);
+        let task = tokio::spawn(run(Box::new(Recorder(log.clone())), rx));
+        tx.send(key(29, true)).await.unwrap();
+        for _ in 0..5 {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            tx.send(KEEP_ALIVE).await.unwrap();
+        }
+        assert_eq!(*log.lock().unwrap(), ["+29"]);
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        assert_eq!(*log.lock().unwrap(), ["+29", "-29"]);
+        // The late key-up is not injected a second time
+        tx.send(key(29, false)).await.unwrap();
+        drop(tx);
+        task.await.unwrap();
         assert_eq!(*log.lock().unwrap(), ["+29", "-29"]);
     }
 
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn linux_hosts_repeat_held_keys_themselves() {
-        let (mut input, log) = session();
-        for _ in 0..3 {
-            input.inject(key(30, true)).await;
-        }
-        assert_eq!(*log.lock().unwrap(), ["+30"]);
+        assert_eq!(injected((0..3).map(|_| key(30, true))).await, ["+30", "-30"]);
     }
 }

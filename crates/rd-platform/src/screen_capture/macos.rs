@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 use rd_core::domain::{
     error::CaptureError,
-    models::{DisplayInfo, FrameFormat, ScreenFrame},
+    models::{DisplayInfo, PixelFormat, ScreenFrame},
     ports::ScreenCapture,
 };
 use screencapturekit::{
@@ -13,13 +13,11 @@ use screencapturekit::{
     sc_stream_configuration::SCStreamConfiguration,
     cm_sample_buffer::CMSampleBuffer,
 };
-use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::watch;
 use tracing::{debug, error, info, warn};
 
-static FRAME_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 pub static LAST_CAPTURE_WIDTH: AtomicI32 = AtomicI32::new(0);
 pub static LAST_CAPTURE_HEIGHT: AtomicI32 = AtomicI32::new(0);
 
@@ -58,8 +56,6 @@ impl StreamOutput for StreamHandler {
                 let height = self.dimensions.height;
                 LAST_CAPTURE_WIDTH.store(width as i32, Ordering::Relaxed);
                 LAST_CAPTURE_HEIGHT.store(height as i32, Ordering::Relaxed);
-                let _bytes_per_row = width * 4;
-                
                 // Get raw pixel data pointer (note: crate has typo "adress")
                 let base_ptr = pixel_buffer.get_base_adress();
                 if base_ptr.is_null() {
@@ -68,39 +64,16 @@ impl StreamOutput for StreamHandler {
                     return;
                 }
 
-                // Copy pixel data
-                let data_size = (width * height * 4) as usize;
-                let data = unsafe {
-                    let base = base_ptr as *const u8;
-                    std::slice::from_raw_parts(base, data_size).to_vec()
-                };
-
-                // Unlock the buffer
+                let data_size = width as usize * height as usize * 4;
+                self.tx.send_modify(|slot| {
+                    let frame = slot.get_or_insert_default();
+                    // SAFETY: the buffer is locked and holds at least one full frame
+                    let pixels = unsafe { std::slice::from_raw_parts(base_ptr as *const u8, data_size) };
+                    frame.data.clear();
+                    frame.data.extend_from_slice(pixels);
+                    (frame.width, frame.height, frame.format) = (width, height, PixelFormat::Bgra);
+                });
                 pixel_buffer.unlock();
-
-                // Get timestamp
-                let timestamp = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map(|d| d.as_millis() as u64)
-                    .unwrap_or(0);
-
-                let sequence = FRAME_SEQUENCE.fetch_add(1, Ordering::SeqCst);
-
-                debug!(
-                    "macOS: Captured frame {}x{} (data_len={})",
-                    width, height, data.len()
-                );
-
-                let frame = ScreenFrame {
-                    sequence,
-                    timestamp,
-                    data,
-                    width,
-                    height,
-                    format: FrameFormat::Bgra,
-                };
-                
-                let _ = self.tx.send(Some(frame));
             }
             _ => {}
         }
@@ -142,7 +115,7 @@ impl MacOSScreenCapture {
         })
     }
 
-    fn capture_core_graphics(&self) -> Result<ScreenFrame, CaptureError> {
+    fn capture_core_graphics(&self, frame: &mut ScreenFrame) -> Result<(), CaptureError> {
         let display_id = if self.display_id == 0 {
             unsafe { core_graphics::display::CGMainDisplayID() }
         } else {
@@ -166,7 +139,8 @@ impl MacOSScreenCapture {
         let out_height = raw_height / step;
         LAST_CAPTURE_WIDTH.store(out_width as i32, Ordering::Relaxed);
         LAST_CAPTURE_HEIGHT.store(out_height as i32, Ordering::Relaxed);
-        let mut data = Vec::with_capacity((out_width * out_height * 4) as usize);
+        let data = &mut frame.data;
+        data.clear();
         for y in (0..raw_height).step_by(step as usize) {
             let row_offset = y as usize * bpr;
             if row_offset >= bytes.len() { break; }
@@ -181,20 +155,8 @@ impl MacOSScreenCapture {
             }
         }
         
-        let sequence = FRAME_SEQUENCE.fetch_add(1, Ordering::SeqCst);
-        let timestamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0);
-            
-        Ok(ScreenFrame {
-            sequence,
-            timestamp,
-            data,
-            width: out_width,
-            height: out_height,
-            format: FrameFormat::Bgra,
-        })
+        (frame.width, frame.height, frame.format) = (out_width, out_height, PixelFormat::Bgra);
+        Ok(())
     }
 
     async fn start_stream(&mut self) -> Result<(), CaptureError> {
@@ -259,19 +221,20 @@ impl MacOSScreenCapture {
 
 #[async_trait]
 impl ScreenCapture for MacOSScreenCapture {
-    async fn capture(&mut self) -> Result<ScreenFrame, CaptureError> {
+    async fn capture_into(&mut self, frame: &mut ScreenFrame) -> Result<(), CaptureError> {
         if self.stream.is_none() {
             if let Err(e) = self.start_stream().await {
                 warn!("ScreenCaptureKit start_stream failed: {}, falling back to CoreGraphics", e);
-                return self.capture_core_graphics();
+                return self.capture_core_graphics(frame);
             }
         }
         
         if let Some(ref mut rx) = self.rx {
             match tokio::time::timeout(std::time::Duration::from_millis(35), rx.changed()).await {
                 Ok(Ok(())) => {
-                    if let Some(frame) = rx.borrow().clone() {
-                        return Ok(frame);
+                    if let Some(latest) = &*rx.borrow() {
+                        frame.copy_from(latest);
+                        return Ok(());
                     }
                 }
                 Ok(Err(_)) => {
@@ -282,14 +245,15 @@ impl ScreenCapture for MacOSScreenCapture {
                 Err(_) => {
                     // Screen didn't change this tick (normal for ScreenCaptureKit when screen is idle).
                     // If we already have a frame, return it to avoid expensive CoreGraphics capture!
-                    if let Some(frame) = rx.borrow().clone() {
-                        return Ok(frame);
+                    if let Some(latest) = &*rx.borrow() {
+                        frame.copy_from(latest);
+                        return Ok(());
                     }
                 }
             }
         }
         
-        self.capture_core_graphics()
+        self.capture_core_graphics(frame)
     }
 
     async fn get_displays(&self) -> Result<Vec<DisplayInfo>, CaptureError> {

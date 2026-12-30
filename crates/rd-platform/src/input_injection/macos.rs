@@ -101,7 +101,6 @@ fn inject_event_sync(event: InputEvent) -> Result<(), InjectionError> {
             LAST_MOUSE_X.store(x, Ordering::Relaxed);
             LAST_MOUSE_Y.store(y, Ordering::Relaxed);
             let point = map_screen_coordinates(x, y);
-            debug!("Inject mouse move: ({}, {}) -> ({}, {})", x, y, point.x, point.y);
             let cg_event = CGEvent::new_mouse_event(
                 event_source,
                 CGEventType::MouseMoved,
@@ -138,7 +137,6 @@ fn inject_event_sync(event: InputEvent) -> Result<(), InjectionError> {
                 }
             };
             
-            debug!("Inject mouse button at ({}, {}) -> ({}, {}): {:?} pressed={}", x, y, point.x, point.y, button, pressed);
             let cg_event = CGEvent::new_mouse_event(
                 event_source,
                 event_type,
@@ -149,7 +147,6 @@ fn inject_event_sync(event: InputEvent) -> Result<(), InjectionError> {
             Ok(())
         }
         InputEvent::MouseScroll { delta_x, delta_y } => {
-            debug!("Inject mouse scroll: ({}, {})", delta_x, delta_y);
             let cg_event = CGEvent::new_scroll_event(
                 event_source,
                 ScrollEventUnit::PIXEL,
@@ -162,7 +159,6 @@ fn inject_event_sync(event: InputEvent) -> Result<(), InjectionError> {
             Ok(())
         }
         InputEvent::KeyPress { key, pressed } => {
-            debug!("Inject key: {:?} pressed={}", key, pressed);
             let cg_event = CGEvent::new_keyboard_event(
                 event_source,
                 key.0 as u16,

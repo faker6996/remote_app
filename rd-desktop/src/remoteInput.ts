@@ -32,6 +32,21 @@ const KEY_CODES: Record<string, number> = {
 const IS_MAC = navigator.platform.startsWith("Mac");
 const isModifier = (code: string) => /^(Shift|Control|Alt|Meta|OS)/.test(code);
 
+/** Shortcuts that this computer would act on itself */
+export const SHORTCUTS: { label: string; keys: string[] }[] = [
+  { label: "Ctrl + Alt + Delete", keys: ["ControlLeft", "AltLeft", "Delete"] },
+  { label: "Alt + Tab", keys: ["AltLeft", "Tab"] },
+  { label: "Alt + F4", keys: ["AltLeft", "F4"] },
+  { label: "Windows / Command key", keys: ["MetaLeft"] },
+];
+
+export async function sendShortcut(keys: string[]) {
+  const send = (code: string, pressed: boolean) =>
+    invoke("send_input", { event: { KeyPress: { key: KEY_CODES[code], pressed } } satisfies InputEvent });
+  for (const code of keys) await send(code, true);
+  for (const code of [...keys].reverse()) await send(code, false);
+}
+
 /**
  * Forward mouse and keyboard events on `canvas` to the remote host until the returned function is called.
  * `forwardHover` tells whether to send moves while no button is pressed.

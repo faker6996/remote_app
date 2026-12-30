@@ -9,8 +9,8 @@ repository.workspace = true
 [dependencies]
 rd-core = { path = "../rd-core" }
 jpeg-encoder = { version = "0.7", features = ["simd"] }
-openh264 = "0.6.5"
-openh264-sys2 = "0.6"
+openh264 = "0.9"
+openh264-sys2 = "0.9"
 tracing = { workspace = true }
 # Vectorised colour conversion
 yuv = { version = "0.8", default-features = false, features = ["avx", "sse", "rdm"] }

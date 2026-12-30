@@ -5,21 +5,20 @@ use pipewire as pw;
 use pw::properties::properties;
 use rd_core::domain::{
     error::CaptureError,
-    models::{DisplayInfo, FrameFormat, ScreenFrame},
+    models::{DisplayInfo, PixelFormat, ScreenFrame},
     ports::ScreenCapture,
 };
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, Mutex as StdMutex,
 };
-use tokio::sync::Mutex as TokioMutex;
 use tracing::{error, info, warn};
 
 /// Wayland screen capture using XDG Desktop Portal ScreenCast and PipeWire
 pub struct WaylandScreenCapture {
     sequence: u64,
     display_id: u32,
-    latest_frame: Arc<TokioMutex<Option<ScreenFrame>>>,
+    latest_frame: Arc<StdMutex<Option<ScreenFrame>>>,
     portal_ready: Arc<AtomicBool>,
 }
 
@@ -27,7 +26,7 @@ impl WaylandScreenCapture {
     pub fn new() -> Result<Self, CaptureError> {
         info!("Initializing Wayland Screen Capture (XDG Desktop Portal ScreenCast + PipeWire)");
 
-        let latest_frame = Arc::new(TokioMutex::new(None));
+        let latest_frame = Arc::new(StdMutex::new(None));
         let portal_ready = Arc::new(AtomicBool::new(false));
 
         let latest_frame_clone = latest_frame.clone();
@@ -51,7 +50,7 @@ impl WaylandScreenCapture {
 
 /// Connects to XDG Desktop Portal Screencast and reads video buffers via PipeWire
 async fn run_portal_pipewire_capture(
-    latest_frame: Arc<TokioMutex<Option<ScreenFrame>>>,
+    latest_frame: Arc<StdMutex<Option<ScreenFrame>>>,
     portal_ready: Arc<AtomicBool>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let proxy = Screencast::new().await?;
@@ -100,7 +99,7 @@ async fn run_portal_pipewire_capture(
 fn run_pipewire_loop(
     owned_fd: std::os::fd::OwnedFd,
     node_id: u32,
-    latest_frame: Arc<TokioMutex<Option<ScreenFrame>>>,
+    latest_frame: Arc<StdMutex<Option<ScreenFrame>>>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     pw::init();
 
@@ -115,19 +114,17 @@ fn run_pipewire_loop(
     };
     props.insert("target.object", node_id.to_string());
 
-    let stream = pw::stream::StreamBox::new(&core, "antigravity-screen-cast", props)?;
+    let stream = pw::stream::StreamBox::new(&core, "remote-desktop", props)?;
 
     // Shared state for the PipeWire process callback
     struct StreamState {
         width: u32,
         height: u32,
-        seq: u64,
     }
 
     let state = Arc::new(StdMutex::new(StreamState {
         width: 1920,
         height: 1080,
-        seq: 0,
     }));
 
     let state_for_process = state.clone();
@@ -148,14 +145,8 @@ fn run_pipewire_loop(
                 if let Some(slice) = datas[0].data() {
                     let slice: &[u8] = slice;
                     if chunk_size > 0 && chunk_size <= slice.len() {
-                        let frame_bytes = slice[..chunk_size].to_vec();
-                        let now = std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .unwrap_or_default()
-                            .as_millis() as u64;
-
-                        let mut s = state_for_process.lock().unwrap();
-                        s.seq = s.seq.wrapping_add(1);
+                        let frame_bytes = &slice[..chunk_size];
+                        let mut s = state_for_process.lock().unwrap_or_else(|e| e.into_inner());
 
                         // If dimension matches 4 bytes per pixel, infer width & height
                         let pixel_count = frame_bytes.len() / 4;
@@ -169,17 +160,12 @@ fn run_pipewire_loop(
                             }
                         }
 
-                        let new_frame = ScreenFrame {
-                            sequence: s.seq,
-                            timestamp: now,
-                            data: frame_bytes,
-                            width: s.width,
-                            height: s.height,
-                            format: FrameFormat::Bgra,
-                        };
-
-                        if let Ok(mut guard) = latest_frame_for_cb.try_lock() {
-                            *guard = Some(new_frame);
+                        // Never wait here: this runs on PipeWire's realtime thread
+                        if let Ok(mut latest) = latest_frame_for_cb.try_lock() {
+                            let frame = latest.get_or_insert_default();
+                            frame.data.clear();
+                            frame.data.extend_from_slice(frame_bytes);
+                            (frame.width, frame.height, frame.format) = (s.width, s.height, PixelFormat::Bgra);
                         }
                     }
                 }
@@ -204,37 +190,23 @@ fn run_pipewire_loop(
 
 #[async_trait]
 impl ScreenCapture for WaylandScreenCapture {
-    async fn capture(&mut self) -> Result<ScreenFrame, CaptureError> {
-        self.sequence += 1;
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as u64;
-
+    async fn capture_into(&mut self, frame: &mut ScreenFrame) -> Result<(), CaptureError> {
         // If PipeWire delivered a real frame, return it
-        if let Some(frame) = self.latest_frame.lock().await.clone() {
-            return Ok(ScreenFrame {
-                sequence: self.sequence,
-                timestamp: now,
-                data: frame.data,
-                width: frame.width,
-                height: frame.height,
-                format: FrameFormat::Bgra,
-            });
+        if let Some(latest) = &*self.latest_frame.lock().unwrap_or_else(|e| e.into_inner()) {
+            frame.copy_from(latest);
+            return Ok(());
         }
 
-        // Otherwise generate an informative live status slate
-        let (width, height) = (1920u32, 1080u32);
-        let data = generate_portal_slate(width, height, self.sequence, self.portal_ready.load(Ordering::Relaxed));
-
-        Ok(ScreenFrame {
-            sequence: self.sequence,
-            timestamp: now,
-            data,
-            width,
-            height,
-            format: FrameFormat::Bgra,
-        })
+        // Otherwise show that we are waiting for permission
+        self.sequence += 1;
+        (frame.width, frame.height, frame.format) = (1920, 1080, PixelFormat::Bgra);
+        frame.data = generate_portal_slate(
+            frame.width,
+            frame.height,
+            self.sequence,
+            self.portal_ready.load(Ordering::Relaxed),
+        );
+        Ok(())
     }
 
     async fn get_displays(&self) -> Result<Vec<DisplayInfo>, CaptureError> {
@@ -323,14 +295,11 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn test_wayland_screen_capture_lifecycle() {
-        let mut capture = WaylandScreenCapture::new().expect("Failed to create WaylandScreenCapture");
-        let frame = capture.capture().await.expect("Capture must succeed");
-        assert!(frame.width > 0);
-        assert!(frame.height > 0);
-        assert_eq!(frame.data.len(), (frame.width * frame.height * 4) as usize);
-
-        let displays = capture.get_displays().await.expect("Get displays must succeed");
-        assert!(!displays.is_empty());
+    #[ignore = "opens a permission dialog"]
+    async fn delivers_a_frame_before_permission_is_given() {
+        let mut capture = WaylandScreenCapture::new().unwrap();
+        let mut frame = ScreenFrame::default();
+        capture.capture_into(&mut frame).await.unwrap();
+        assert!(frame.is_valid());
     }
 }

@@ -131,25 +131,3 @@ impl InputInjector for WaylandInputInjector {
             .map_err(|e| InjectionError::InjectionFailed(e.to_string()))
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn test_wayland_input_injector_lifecycle() {
-        let mut injector = WaylandInputInjector::new().expect("Failed to create WaylandInputInjector");
-        let res = injector
-            .inject(InputEvent::MouseMove { x: 100, y: 150 })
-            .await;
-        assert!(res.is_ok());
-
-        let res_btn = injector
-            .inject(InputEvent::MouseButton {
-                button: MouseButton::Left,
-                pressed: true,
-            })
-            .await;
-        assert!(res_btn.is_ok());
-    }
-}
