@@ -81,6 +81,10 @@ export const api = {
   sendFile: () => invoke<boolean>("send_file"),
   respondToFile: (transferId: string, accepted: boolean) => invoke("respond_file_transfer", { transferId, accepted }),
   checkPermissions: () => invoke<{ screen_recording: boolean; accessibility: boolean }>("check_permissions"),
+  setBackground: (keepRunning: boolean, showLabel: string, quitLabel: string) =>
+    invoke("set_background", { keepRunning, showLabel, quitLabel }),
+  getAutostart: () => invoke<boolean>("get_autostart"),
+  setAutostart: (enabled: boolean) => invoke("set_autostart", { enabled }),
   openAccessibilitySettings: () => invoke("open_accessibility_settings"),
 };
 

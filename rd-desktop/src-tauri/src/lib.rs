@@ -1,5 +1,6 @@
 mod app;
 mod auth;
+mod background;
 mod commands;
 mod files;
 mod host;
@@ -49,13 +50,21 @@ pub fn run() {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     tauri::Builder::default()
+        // Must come first: a second start only brings back the window of the first one
+        .plugin(tauri_plugin_single_instance::init(|handle, _, _| background::show_window(handle)))
+        .plugin(tauri_plugin_autostart::Builder::new().arg(background::HIDDEN).build())
         .plugin(tauri_plugin_dialog::init())
+        .manage(background::KeepRunning::default())
+        .on_window_event(background::on_window_event)
         .setup(|tauri_app| {
             let handle = tauri_app.handle().clone();
             logging::init(&handle.path().app_log_dir().unwrap_or_else(|_| std::env::temp_dir()));
             info!("Remote Desktop {} started", handle.package_info().version);
             let app = App::new(handle);
             tauri_app.manage(app.clone());
+            if !std::env::args().any(|arg| arg == background::HIDDEN) {
+                background::show_window(tauri_app.handle());
+            }
             tauri::async_runtime::spawn_blocking(move || load_unattended_password(&app));
             Ok(())
         })
@@ -77,6 +86,9 @@ pub fn run() {
             commands::respond_file_transfer,
             commands::check_permissions,
             commands::open_accessibility_settings,
+            background::set_background,
+            background::get_autostart,
+            background::set_autostart,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -20,6 +20,7 @@ import {
   type StreamQuality,
   type VideoCodec,
 } from "../backend";
+import { t } from "../i18n";
 import { MediaPlayer } from "../mediaPlayer";
 import { RemoteCursor } from "../remoteCursor";
 import { attachRemoteInput, sendShortcut, SHORTCUTS } from "../remoteInput";
@@ -71,7 +72,7 @@ export function RemoteScreen({ session, link, onSendFile, onNotice }: Props) {
       console.warn("Falling back to JPEG:", reason);
       h264Works = false;
       setCodec("jpeg");
-      latest.current.onNotice("This computer could not decode H.264 video, so the session switched to JPEG.");
+      latest.current.onNotice(t("This computer could not decode H.264 video, so the session switched to JPEG."));
       api.setCodec("jpeg").catch(console.error);
     });
     playerRef.current = player;
@@ -135,19 +136,19 @@ export function RemoteScreen({ session, link, onSendFile, onNotice }: Props) {
     <div ref={containerRef} className="h-full flex flex-col bg-black">
       <div
         role="toolbar"
-        aria-label="Session"
+        aria-label={t("Session")}
         className="flex items-center gap-2 px-3 py-2 bg-card border-b border-border text-sm"
       >
         <span className="font-mono font-semibold">{session.peer}</span>
-        <span className="text-xs text-muted-foreground tabular-nums whitespace-nowrap" title="Pictures per second, data rate, round trip time">
-          {stats.fps ? `${stats.fps} FPS` : "Still picture"} · {stats.mbps.toFixed(1)} Mbit/s{link ? ` · ${link.rtt_ms} ms` : ""}
+        <span className="text-xs text-muted-foreground tabular-nums whitespace-nowrap" title={t("Pictures per second, data rate, round trip time")}>
+          {stats.fps ? `${stats.fps} FPS` : t("Still picture")} · {stats.mbps.toFixed(1)} Mbit/s{link ? ` · ${link.rtt_ms} ms` : ""}
         </span>
-        {active && !canControl && <span className="text-xs text-muted-foreground whitespace-nowrap">View only</span>}
+        {active && !canControl && <span className="text-xs text-muted-foreground whitespace-nowrap">{t("View only")}</span>}
         <span className="flex-1" />
 
         {displays && displays.displays.length > 1 && (
           <select
-            aria-label="Monitor"
+            aria-label={t("Monitor")}
             value={displays.selected}
             onChange={(e) => {
               const selected = Number(e.target.value);
@@ -165,7 +166,7 @@ export function RemoteScreen({ session, link, onSendFile, onNotice }: Props) {
           </select>
         )}
         {canControl && (
-          <Menu label="Send keys" icon={<IconKeyboard className="size-4" />}>
+          <Menu label={t("Send keys")} icon={<IconKeyboard className="size-4" />}>
             {(close) =>
               SHORTCUTS.map(({ label, keys }) => (
                 <MenuItem
@@ -176,28 +177,28 @@ export function RemoteScreen({ session, link, onSendFile, onNotice }: Props) {
                     focusScreen();
                   }}
                 >
-                  {label}
+                  {label === "Windows / Command key" ? t(label) : label}
                 </MenuItem>
               ))
             }
           </Menu>
         )}
-        <Menu label="View" icon={<IconAdjustments className="size-4" />}>
+        <Menu label={t("View")} icon={<IconAdjustments className="size-4" />}>
           {() => (
             <div className="p-2 space-y-3">
               <Choice
-                label="Quality"
+                label={t("Quality")}
                 value={quality}
                 onChange={setQuality}
-                options={{ speed: "Faster", balanced: "Balanced", best: "Sharper" }}
+                options={{ speed: t("Faster"), balanced: t("Balanced"), best: t("Sharper") }}
               />
               <Choice
-                label="Size"
+                label={t("Size")}
                 value={actualSize ? "actual" : "fit"}
                 onChange={(size) => setActualSize(size === "actual")}
-                options={{ fit: "Fit to window", actual: "Actual size" }}
+                options={{ fit: t("Fit to window"), actual: t("Actual size") }}
               />
-              <Choice label="Video format" value={codec} onChange={changeCodec} options={{ h264: "H.264", jpeg: "JPEG" }} />
+              <Choice label={t("Video format")} value={codec} onChange={changeCodec} options={{ h264: "H.264", jpeg: "JPEG" }} />
               {import.meta.env.DEV && (
                 <Choice
                   label="Mouse (developer option)"
@@ -206,26 +207,26 @@ export function RemoteScreen({ session, link, onSendFile, onNotice }: Props) {
                   options={{ full: "All moves", clicks: "Only clicks" }}
                 />
               )}
-              <p className="text-xs text-muted-foreground">Remote screen: {stats.size}</p>
+              <p className="text-xs text-muted-foreground">{t("Remote screen: {0}", stats.size)}</p>
             </div>
           )}
         </Menu>
         {permissions?.audio && (
-          <IconButton label={muted ? "Turn sound on" : "Turn sound off"} onClick={() => changeMuted(!muted)}>
+          <IconButton label={muted ? t("Turn sound on") : t("Turn sound off")} onClick={() => changeMuted(!muted)}>
             {muted ? <IconVolumeOff className="size-4" /> : <IconVolume className="size-4" />}
           </IconButton>
         )}
         {permissions?.files && (
-          <IconButton label="Send a file" onClick={onSendFile}>
+          <IconButton label={t("Send a file")} onClick={onSendFile}>
             <IconFileUpload className="size-4" />
           </IconButton>
         )}
-        <IconButton label={fullscreen ? "Leave full screen" : "Full screen"} onClick={toggleFullscreen}>
+        <IconButton label={fullscreen ? t("Leave full screen") : t("Full screen")} onClick={toggleFullscreen}>
           {fullscreen ? <IconMinimize className="size-4" /> : <IconMaximize className="size-4" />}
         </IconButton>
         <Button variant="destructive" className="h-9! px-3!" onClick={() => api.stopSession()}>
           <IconPhoneOff className="size-4" />
-          Disconnect
+          {t("Disconnect")}
         </Button>
       </div>
 
@@ -234,14 +235,14 @@ export function RemoteScreen({ session, link, onSendFile, onNotice }: Props) {
           <canvas
             ref={canvasRef}
             tabIndex={0}
-            aria-label={`Screen of ${session.peer}`}
+            aria-label={t("Screen of {0}", session.peer)}
             className={`m-auto focus:outline-none ${actualSize ? "max-w-none" : "max-w-full max-h-full"}`}
           />
         </div>
         {(!active || link?.unstable) && (
           <div className="absolute inset-0 flex items-center justify-center bg-black/50 pointer-events-none">
             <p role="status" className="rounded-xl bg-card px-5 py-3 text-sm font-medium">
-              {active ? "The connection is unstable..." : "Connection lost. Reconnecting..."}
+              {active ? t("The connection is unstable...") : t("Connection lost. Reconnecting...")}
             </p>
           </div>
         )}

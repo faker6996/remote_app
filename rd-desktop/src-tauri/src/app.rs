@@ -175,6 +175,18 @@ impl App {
         }
     }
 
+    /// End the session if this device is the viewer
+    pub fn stop_viewing(&self) {
+        let is_host = match self.session_status() {
+            SessionStatus::Idle { .. } | SessionStatus::Requested { .. } => true,
+            SessionStatus::Active { role, .. } | SessionStatus::Reconnecting { role, .. } => role == Role::Host,
+            SessionStatus::Connecting { .. } | SessionStatus::Verifying { .. } => false,
+        };
+        if !is_host {
+            self.stop_session();
+        }
+    }
+
     pub fn session(&self) -> Result<Arc<Session>, String> {
         lock(&self.current).session.clone().ok_or_else(|| "There is no active session".to_string())
     }
@@ -203,6 +215,10 @@ impl App {
     }
 
     fn report(&self, current: &mut Current, status: SessionStatus) {
+        // Whoever sits here must notice that someone wants to see the screen, or does so already
+        if matches!(status, SessionStatus::Requested { .. } | SessionStatus::Active { role: Role::Host, .. }) {
+            crate::background::show_window(&self.handle);
+        }
         // Emitting under the lock keeps the events in order
         self.emit("session_status", status.clone());
         current.status = status;

@@ -1,5 +1,6 @@
 import { useCallback, useRef, useState } from "react";
 import type { FileProgress } from "../backend";
+import { t } from "../i18n";
 
 export interface Notice {
   id: number;
@@ -28,7 +29,7 @@ export function Notices({ notices, transfers }: { notices: Notice[]; transfers: 
         <div key={transfer_id} className="rounded-xl border border-border bg-card p-4 space-y-2 shadow-lg">
           <div className="flex justify-between gap-3">
             <span className="truncate">
-              {is_sender ? "Sending" : "Receiving"} {file_name}
+              {is_sender ? t("Sending {0}", file_name) : t("Receiving {0}", file_name)}
             </span>
             <span className="tabular-nums">{percent}%</span>
           </div>

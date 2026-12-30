@@ -13,6 +13,7 @@ import { HomeScreen } from "./components/HomeScreen";
 import { HostSession } from "./components/HostSession";
 import { Notices, useNotices } from "./components/Notices";
 import { RemoteScreen } from "./components/RemoteScreen";
+import { defaultLanguage, setLanguage, t, tMessage, type Language } from "./i18n";
 
 const DEFAULT_SERVER = import.meta.env.VITE_SIGNALING_URL ?? "ws://localhost:3030";
 const MAX_RECENT = 5;
@@ -20,8 +21,11 @@ const MAX_RECENT = 5;
 export default function App() {
   const { session, host, passwordEnabled, setPasswordEnabled } = useBackendStatus();
   const { notices, notify } = useNotices();
+  const [language, storeLanguage] = useStored<Language>("language", defaultLanguage);
+  setLanguage(language);
   const [serverUrl, setServerUrl] = useStored("server", DEFAULT_SERVER);
   const [sharing, setSharing] = useStored("sharing", true);
+  const [keepRunning, setKeepRunning] = useStored("keep-running", false);
   const [recentPeers, setRecentPeers] = useStored<string[]>("recent-peers", []);
   const [link, setLink] = useState<LinkStatus | null>(null);
   const [offers, setOffers] = useState<FileOffer[]>([]); // Oldest first
@@ -32,6 +36,10 @@ export default function App() {
     if (!ready) return;
     (sharing ? api.startHost(serverUrl) : api.stopHost()).catch(console.error);
   }, [ready, sharing, serverUrl]);
+
+  useEffect(() => {
+    api.setBackground(keepRunning, t("Open Remote Desktop"), t("Quit")).catch(console.error);
+  }, [keepRunning, language]);
 
   const connected = session?.state === "active";
   const viewedPeer = connected && session.role === "viewer" ? session.peer : null;
@@ -50,25 +58,25 @@ export default function App() {
     setTransfers((current) => current.filter((transfer) => transfer.transfer_id !== id));
   };
   useBackendEvent<LinkStatus>("link_status", setLink);
-  useBackendEvent("clipboard_synced", () => notify({ title: "Received copied text" }, 3));
+  useBackendEvent("clipboard_synced", () => notify({ title: t("Received copied text") }, 3));
   useBackendEvent<FileOffer>("file_transfer_request", (offer) => setOffers((current) => [...current, offer]));
   useBackendEvent<FileProgress>("file_transfer_progress", (progress) =>
     setTransfers((current) => [...current.filter((t) => t.transfer_id !== progress.transfer_id), progress])
   );
   useBackendEvent<{ transfer_id: string; saved_path: string }>("file_transfer_complete", (file) => {
     removeTransfer(file.transfer_id);
-    notify({ title: "File received", text: file.saved_path });
+    notify({ title: t("File received"), text: file.saved_path });
   });
   useBackendEvent<{ transfer_id: string; file_name: string; reason: string }>("file_transfer_failed", (file) => {
     removeTransfer(file.transfer_id);
-    notify({ title: "File not received", text: `${file.file_name}: ${file.reason}`, isError: true });
+    notify({ title: t("File not received"), text: `${file.file_name}: ${tMessage(file.reason)}`, isError: true });
   });
 
   const sendFile = async () => {
     try {
-      if (await api.sendFile()) notify({ title: "File sent" });
+      if (await api.sendFile()) notify({ title: t("File sent") });
     } catch (error) {
-      notify({ title: "File not sent", text: String(error), isError: true });
+      notify({ title: t("File not sent"), text: tMessage(error), isError: true });
     } finally {
       setTransfers((current) => current.filter((transfer) => !transfer.is_sender));
     }
@@ -78,14 +86,14 @@ export default function App() {
     try {
       await api.respondToFile(offer.transfer_id, accepted);
     } catch (error) {
-      notify({ title: "File not received", text: `${offer.file_name}: ${error}`, isError: true });
+      notify({ title: t("File not received"), text: `${offer.file_name}: ${tMessage(error)}`, isError: true });
     }
   };
   const connect = async (peer: string, password: string) => {
     try {
       await api.connect(serverUrl, peer, password);
     } catch (error) {
-      notify({ title: "Cannot connect", text: String(error), isError: true });
+      notify({ title: t("Cannot connect"), text: tMessage(error), isError: true });
     }
   };
 
@@ -98,7 +106,7 @@ export default function App() {
           session={session}
           link={link}
           onSendFile={sendFile}
-          onNotice={(text) => notify({ title: "Switched to JPEG video", text }, 8)}
+          onNotice={(text) => notify({ title: t("Switched to JPEG video"), text }, 8)}
         />
       ) : inSession ? (
         <HostSession session={session} link={link} onSendFile={sendFile} />
@@ -112,8 +120,12 @@ export default function App() {
           onServerUrl={setServerUrl}
           sharing={sharing}
           onSharing={setSharing}
+          keepRunning={keepRunning}
+          onKeepRunning={setKeepRunning}
           recentPeers={recentPeers}
           onConnect={connect}
+          language={language}
+          onLanguage={storeLanguage}
         />
       )}
       {session.state === "requested" && <RequestDialog key={session.code} code={session.code} />}

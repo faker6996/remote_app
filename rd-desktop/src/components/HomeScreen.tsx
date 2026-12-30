@@ -6,10 +6,12 @@ import {
   IconDeviceDesktop,
   IconEye,
   IconLock,
+  IconPlayerPlay,
   IconScreenShare,
   IconServer,
 } from "@tabler/icons-react";
 import { api, type HostStatus, type SessionStatus } from "../backend";
+import { LANGUAGES, t, tMessage, type Language } from "../i18n";
 import { Button, Card, TextInput } from "./ui";
 
 interface Props {
@@ -21,8 +23,12 @@ interface Props {
   onServerUrl: (url: string) => void;
   sharing: boolean;
   onSharing: (sharing: boolean) => void;
+  keepRunning: boolean;
+  onKeepRunning: (keepRunning: boolean) => void;
   recentPeers: string[];
   onConnect: (peer: string, password: string) => void;
+  language: Language;
+  onLanguage: (language: Language) => void;
 }
 
 export function HomeScreen(props: Props) {
@@ -34,12 +40,24 @@ export function HomeScreen(props: Props) {
           <span className="size-10 rounded-xl bg-primary/15 text-primary flex items-center justify-center">
             <IconDeviceDesktop className="size-6" />
           </span>
-          <h1 className="text-xl! font-bold">Remote Desktop</h1>
+          <h1 className="flex-1 text-xl! font-bold">Remote Desktop</h1>
+          <select
+            aria-label={t("Language")}
+            value={props.language}
+            onChange={(e) => props.onLanguage(e.target.value as Language)}
+            className="h-9 rounded-lg border border-input bg-background px-2 text-sm"
+          >
+            {Object.entries(LANGUAGES).map(([code, name]) => (
+              <option key={code} value={code}>
+                {name}
+              </option>
+            ))}
+          </select>
         </header>
 
         {session.state === "idle" && session.message && (
           <p role="status" className="rounded-xl border border-border bg-card px-4 py-3 text-sm">
-            {session.message}
+            {tMessage(session.message)}
           </p>
         )}
         <SystemPermissionsNotice />
@@ -48,6 +66,7 @@ export function HomeScreen(props: Props) {
           <ThisDevice {...props} />
           <OtherDevice {...props} />
         </div>
+        <BackgroundSettings {...props} />
         <ServerSettings url={props.serverUrl} onUrl={props.onServerUrl} error={host.error} />
       </div>
     </main>
@@ -62,10 +81,14 @@ function ThisDevice({ host, passwordEnabled, onPasswordEnabled, sharing, onShari
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
-  const state = !sharing ? "Not shared" : host.peer_id ? "Ready for connections" : "Connecting to the server...";
+  const state = !sharing
+    ? t("Not shared")
+    : host.peer_id
+      ? t("Ready for connections")
+      : t("Connecting to the server...");
 
   return (
-    <Card title="This device" icon={<IconScreenShare className="size-5" />}>
+    <Card title={t("This device")} icon={<IconScreenShare className="size-5" />}>
       <div className="space-y-2">
         <div className="flex items-center gap-3">
           <span className="text-4xl font-bold font-mono tracking-widest text-primary select-text">
@@ -73,10 +96,10 @@ function ThisDevice({ host, passwordEnabled, onPasswordEnabled, sharing, onShari
           </span>
           <Button onClick={copyId} disabled={!host.peer_id} className="h-8! px-3! text-xs!">
             {copied ? <IconCheck className="size-4 text-success" /> : <IconCopy className="size-4" />}
-            {copied ? "Copied" : "Copy ID"}
+            {copied ? t("Copied") : t("Copy ID")}
           </Button>
         </div>
-        <p className="text-sm text-muted-foreground">Give this ID to the person who should see your screen.</p>
+        <p className="text-sm text-muted-foreground">{t("Give this ID to the person who should see your screen.")}</p>
         <p role="status" className="flex items-center gap-2 text-sm">
           <span className={`size-2 rounded-full ${host.peer_id ? "bg-success" : "bg-muted-foreground"}`} />
           {state}
@@ -89,7 +112,7 @@ function ThisDevice({ host, passwordEnabled, onPasswordEnabled, sharing, onShari
           onChange={(e) => onSharing(e.target.checked)}
           className="size-4 accent-primary"
         />
-        Let others ask to connect to this device
+        {t("Let others ask to connect to this device")}
       </label>
       <PasswordForm enabled={passwordEnabled} onEnabled={onPasswordEnabled} />
     </Card>
@@ -111,20 +134,20 @@ function PasswordForm({ enabled, onEnabled }: { enabled: boolean; onEnabled: (en
       onEnabled(result.enabled);
       setPassword("");
       if (!result.storage_error) {
-        setMessage({ text: result.enabled ? "Password saved" : "Password access is off", isError: false });
+        setMessage({ text: result.enabled ? t("Password saved") : t("Password access is off"), isError: false });
       } else if (result.enabled) {
         setMessage({
-          text: `Works until you close the app. The system keychain is unavailable: ${result.storage_error}`,
+          text: t("Works until you close the app. The system keychain is unavailable: {0}", result.storage_error),
           isError: true,
         });
       } else {
         setMessage({
-          text: `Off for now, but the old password is still in the system keychain and returns next time: ${result.storage_error}`,
+          text: t("Off for now, but the old password is still in the system keychain and returns next time: {0}", result.storage_error),
           isError: true,
         });
       }
     } catch (error) {
-      setMessage({ text: String(error), isError: true });
+      setMessage({ text: tMessage(error), isError: true });
     } finally {
       setBusy(false);
     }
@@ -140,28 +163,28 @@ function PasswordForm({ enabled, onEnabled }: { enabled: boolean; onEnabled: (en
     >
       <label htmlFor="access-password" className="flex items-center gap-2 text-sm font-medium">
         <IconLock className="size-4 text-primary" />
-        Access password
+        {t("Access password")}
       </label>
       <p className="text-sm text-muted-foreground">
         {enabled
-          ? "On: anyone who knows the password can control this device without asking you."
-          : "Off: you confirm each connection yourself."}
+          ? t("On: anyone who knows the password can control this device without asking you.")
+          : t("Off: you confirm each connection yourself.")}
       </p>
       <div className="flex gap-2">
         <TextInput
           id="access-password"
           type="password"
           autoComplete="new-password"
-          placeholder={enabled ? "New password" : "At least 8 characters"}
+          placeholder={enabled ? t("New password") : t("At least 8 characters")}
           value={password}
           onChange={(e) => setPassword(e.target.value)}
         />
         <Button type="submit" disabled={busy || !password.trim()}>
-          Save
+          {t("Save")}
         </Button>
         {enabled && (
           <Button variant="destructive" disabled={busy} onClick={() => save("")} className="shrink-0">
-            Turn off
+            {t("Turn off")}
           </Button>
         )}
       </div>
@@ -180,7 +203,7 @@ function OtherDevice({ session, recentPeers, onConnect }: Props) {
   const connecting = session.state === "connecting" || session.state === "verifying";
 
   return (
-    <Card title="Connect to another device" icon={<IconEye className="size-5" />}>
+    <Card title={t("Connect to another device")} icon={<IconEye className="size-5" />}>
       <form
         className="space-y-4"
         onSubmit={(e) => {
@@ -191,7 +214,7 @@ function OtherDevice({ session, recentPeers, onConnect }: Props) {
       >
         <div className="space-y-1.5">
           <label htmlFor="peer-id" className="text-sm font-medium">
-            ID of the other device
+            {t("ID of the other device")}
           </label>
           <TextInput
             id="peer-id"
@@ -207,7 +230,8 @@ function OtherDevice({ session, recentPeers, onConnect }: Props) {
         </div>
         <div className="space-y-1.5">
           <label htmlFor="peer-password" className="text-sm font-medium">
-            Password <span className="font-normal text-muted-foreground">(leave empty to ask for permission)</span>
+            {t("Password")}{" "}
+            <span className="font-normal text-muted-foreground">{t("(leave empty to ask for permission)")}</span>
           </label>
           <TextInput
             id="peer-password"
@@ -220,17 +244,17 @@ function OtherDevice({ session, recentPeers, onConnect }: Props) {
         </div>
         {connecting ? (
           <Button variant="destructive" className="w-full" onClick={() => api.stopSession()}>
-            Connecting to {session.peer}... Cancel
+            {t("Connecting to {0}... Cancel", session.peer)}
           </Button>
         ) : (
           <Button type="submit" variant="primary" className="w-full" disabled={peer.length !== 6}>
-            Connect
+            {t("Connect")}
           </Button>
         )}
       </form>
       {recentPeers.length > 0 && (
         <div className="border-t border-border pt-5 space-y-2">
-          <h3 className="text-sm! font-medium">Recent devices</h3>
+          <h3 className="text-sm! font-medium">{t("Recent devices")}</h3>
           <div className="flex flex-wrap gap-2">
             {recentPeers.map((id) => (
               <Button key={id} onClick={() => setPeer(id)} disabled={connecting} className="h-8! px-3! font-mono">
@@ -244,6 +268,57 @@ function OtherDevice({ session, recentPeers, onConnect }: Props) {
   );
 }
 
+function BackgroundSettings({ keepRunning, onKeepRunning }: Props) {
+  const [autostart, setAutostart] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    api.getAutostart().then(setAutostart).catch(console.error);
+  }, []);
+  const changeAutostart = async (enabled: boolean) => {
+    setError(null);
+    try {
+      await api.setAutostart(enabled);
+      setAutostart(enabled);
+      // It starts without a window
+      if (enabled) onKeepRunning(true);
+    } catch (error) {
+      setError(String(error));
+    }
+  };
+  const box = "size-4 accent-primary";
+  const row = "flex items-center gap-3 select-none cursor-pointer";
+  return (
+    <details className="rounded-2xl border border-border bg-card px-6 py-4 text-sm">
+      <summary className="flex items-center gap-2 font-medium cursor-pointer">
+        <IconPlayerPlay className="size-4 text-primary" />
+        {t("Background")}
+      </summary>
+      <div className="pt-4 space-y-3">
+        <label className={row}>
+          <input
+            type="checkbox"
+            checked={keepRunning}
+            onChange={(e) => onKeepRunning(e.target.checked)}
+            className={box}
+          />
+          {t("Keep running when I close the window")}
+        </label>
+        <label className={row}>
+          <input
+            type="checkbox"
+            checked={autostart}
+            onChange={(e) => changeAutostart(e.target.checked)}
+            className={box}
+          />
+          {t("Start with the computer")}
+        </label>
+        <p className="text-muted-foreground">{t("Open the app again to get the window back.")}</p>
+        {error && <p className="text-destructive">{t("Cannot change this setting: {0}", error)}</p>}
+      </div>
+    </details>
+  );
+}
+
 function ServerSettings({ url, onUrl, error }: { url: string; onUrl: (url: string) => void; error: string | null }) {
   const [draft, setDraft] = useState(url);
   const isValid = /^wss?:\/\/[^\s/]+/.test(draft.trim());
@@ -251,8 +326,8 @@ function ServerSettings({ url, onUrl, error }: { url: string; onUrl: (url: strin
     <details className="rounded-2xl border border-border bg-card px-6 py-4 text-sm" open={error !== null || undefined}>
       <summary className="flex items-center gap-2 font-medium cursor-pointer">
         <IconServer className="size-4 text-primary" />
-        Server
-        {error && <span className="font-normal text-destructive">{error}. Trying again...</span>}
+        {t("Server")}
+        {error && <span className="font-normal text-destructive">{t("{0}. Trying again...", tMessage(error))}</span>}
       </summary>
       <form
         className="pt-4 space-y-2"
@@ -262,7 +337,7 @@ function ServerSettings({ url, onUrl, error }: { url: string; onUrl: (url: strin
         }}
       >
         <label htmlFor="server-url" className="text-muted-foreground">
-          Both devices need the same server. It introduces them to each other and never sees the screen.
+          {t("Both devices need the same server. It introduces them to each other and never sees the screen.")}
         </label>
         <div className="flex gap-2">
           <TextInput
@@ -274,12 +349,12 @@ function ServerSettings({ url, onUrl, error }: { url: string; onUrl: (url: strin
             className="font-mono"
           />
           <Button type="submit" disabled={!isValid || draft.trim() === url}>
-            Save
+            {t("Save")}
           </Button>
         </div>
         {draft.trim().startsWith("ws://") && !/^ws:\/\/(localhost|127\.|\[::1\])/.test(draft.trim()) && (
           <p className="text-muted-foreground">
-            This connection to the server is not encrypted. Use wss:// outside your own network.
+            {t("This connection to the server is not encrypted. Use wss:// outside your own network.")}
           </p>
         )}
       </form>
@@ -309,16 +384,19 @@ function SystemPermissionsNotice() {
 
   if (granted.accessibility && granted.screen_recording) return null;
   const missing = [
-    !granted.screen_recording && "Screen Recording (to show this screen)",
-    !granted.accessibility && "Accessibility (to let others use the mouse and keyboard)",
+    !granted.screen_recording && t("Screen Recording (to show this screen)"),
+    !granted.accessibility && t("Accessibility (to let others use the mouse and keyboard)"),
   ].filter(Boolean);
   return (
     <div role="alert" className="flex items-center gap-4 rounded-xl border border-warning bg-warning/10 px-4 py-3 text-sm">
       <IconAlertTriangle className="size-5 shrink-0" />
       <p className="flex-1">
-        To share this device, allow Remote Desktop in System Settings, Privacy &amp; Security: {missing.join(" and ")}.
+        {t(
+          "To share this device, allow Remote Desktop in System Settings, Privacy & Security: {0}.",
+          missing.join(t(" and ")),
+        )}
       </p>
-      {!granted.accessibility && <Button onClick={() => api.openAccessibilitySettings()}>Open settings</Button>}
+      {!granted.accessibility && <Button onClick={() => api.openAccessibilitySettings()}>{t("Open settings")}</Button>}
     </div>
   );
 }

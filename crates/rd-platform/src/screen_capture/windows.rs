@@ -279,7 +279,8 @@ fn read_icon(icon: &ICONINFO) -> Option<CursorShape> {
 fn read_bitmap(bitmap: HBITMAP) -> Option<(u32, u32, Vec<u8>)> {
     let mut info = BITMAP::default();
     // SAFETY: the size matches the structure
-    let size = unsafe { GetObjectW(bitmap.into(), size_of::<BITMAP>() as i32, Some(&mut info as *mut _ as *mut c_void)) };
+    let size =
+        unsafe { GetObjectW(bitmap.into(), size_of::<BITMAP>() as i32, Some(&mut info as *mut _ as *mut c_void)) };
     let (width, height) = (info.bmWidth, info.bmHeight);
     if size == 0 || !(1..=512).contains(&width) || !(1..=1024).contains(&height) {
         return None;
@@ -302,6 +303,17 @@ mod tests {
     use super::*;
     use crate::input_injection::WindowsInputInjector;
     use rd_core::{InputEvent, InputInjector};
+
+    #[test]
+    fn system_pointers_have_a_shape() {
+        use windows::Win32::UI::WindowsAndMessaging::{LoadCursorW, IDC_ARROW, IDC_HAND, IDC_IBEAM};
+        for id in [IDC_ARROW, IDC_HAND, IDC_IBEAM] {
+            // SAFETY: these pointers are part of Windows
+            let shape = cursor_shape(unsafe { LoadCursorW(None, id) }.unwrap()).unwrap();
+            let visible = shape.rgba.chunks_exact(4).filter(|pixel| pixel[3] > 0).count();
+            assert!(shape.is_valid() && (10..2000).contains(&visible), "{visible} visible pixels");
+        }
+    }
 
     #[tokio::test]
     #[ignore = "moves the mouse"]
