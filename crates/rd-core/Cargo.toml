@@ -7,8 +7,6 @@ authors.workspace = true
 license.workspace = true
 
 [dependencies]
-# Async
-tokio = { workspace = true }
 async-trait = { workspace = true }
 
 # Serialization
@@ -17,13 +15,3 @@ serde = { workspace = true }
 # Error handling
 thiserror = { workspace = true }
 
-# Logging
-tracing = { workspace = true }
-
-# Utilities
-uuid = { workspace = true }
-chrono = { workspace = true }
-bytes = { workspace = true }
-
-[dev-dependencies]
-tokio = { workspace = true, features = ["test-util", "macros"] }

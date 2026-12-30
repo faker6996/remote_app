@@ -1,208 +1,196 @@
-use async_trait::async_trait;
-use openh264::encoder::Encoder as NativeEncoder;
-use openh264::decoder::Decoder as NativeDecoder;
-use openh264::formats::YUVSource;
-use std::sync::Mutex;
-use tracing::debug;
+use openh264::encoder::{Encoder, EncoderConfig, RateControlMode, UsageType};
+use openh264::formats::YUVSlices;
+use openh264::{OpenH264API, Timestamp};
+use openh264_sys2::{SBitrateInfo, ENCODER_OPTION_BITRATE, SPATIAL_LAYER_ALL};
+use rd_core::{CodecError, PixelFormat, ScreenFrame};
+use yuv::{BufferStoreMut, YuvConversionMode, YuvPlanarImageMut, YuvRange, YuvStandardMatrix};
 
-use rd_core::domain::{
-    error::CodecError,
-    models::{CodecType, EncoderConfig, FrameFormat, ScreenFrame},
-    ports::{Decoder, Encoder},
-};
-use crate::color_convert::bgra_to_yuv_buffer;
-
-/// H.264 Video Encoder implementation using OpenH264
+/// Software H.264 encoder for screen content.
+///
+/// Keyframes are only made on request (and for a new picture size): the stream travels over a
+/// reliable channel, and regular keyframes would cause regular bursts.
 pub struct H264Encoder {
-    encoder: Mutex<NativeEncoder>,
-    config: EncoderConfig,
-    frame_count: u64,
-    gop_size: u64, // Keyframe interval (default: 60 frames = 2 seconds at 30 FPS)
+    encoder: Encoder,
+    bitrate: u32,
+    /// Bitrate that still has to be passed to the encoder
+    new_bitrate: Option<u32>,
+    want_keyframe: bool,
+    size: (usize, usize),
+    /// Reused I420 buffer
+    yuv: Vec<u8>,
 }
 
 impl H264Encoder {
-    pub fn new(config: EncoderConfig) -> Result<Self, CodecError> {
-        let encoder = NativeEncoder::new()
-            .map_err(|e| CodecError::Other(e.to_string()))?;
-        
-        Ok(Self {
-            encoder: Mutex::new(encoder),
-            config,
-            frame_count: 0,
-            gop_size: 60,
-        })
+    pub fn new(bitrate: u32, max_fps: f32) -> Result<Self, CodecError> {
+        // More threads mean more slices, which costs quality; two are enough for 1080p30
+        let threads = std::thread::available_parallelism().map_or(1, |n| (n.get() / 2).clamp(1, 4));
+        let config = EncoderConfig::new()
+            .usage_type(UsageType::ScreenContentRealTime)
+            .rate_control_mode(RateControlMode::Bitrate)
+            .set_bitrate_bps(bitrate)
+            .max_frame_rate(max_fps)
+            // Frames are skipped before encoding, when the network falls behind
+            .enable_skip_frame(false)
+            .set_multiple_thread_idc(threads as u16);
+        let encoder = Encoder::with_api_config(OpenH264API::from_source(), config).map_err(encoding_error)?;
+        Ok(Self { encoder, bitrate, new_bitrate: None, want_keyframe: false, size: (0, 0), yuv: Vec::new() })
     }
 
-    pub fn with_bitrate(bitrate_kbps: u32) -> Result<Self, CodecError> {
-        let mut config = EncoderConfig::default();
-        config.codec = CodecType::H264;
-        config.bitrate = Some(bitrate_kbps);
-        config.target_fps = 30;
-        Self::new(config)
+    pub fn bitrate(&self) -> u32 {
+        self.bitrate
     }
 
-    /// Set Keyframe interval (GOP size in frames)
-    pub fn set_gop_size(&mut self, gop: u64) {
-        self.gop_size = gop.max(1);
+    /// In bits per second; applies from the next frame.
+    pub fn set_bitrate(&mut self, bitrate: u32) {
+        if bitrate != self.bitrate {
+            self.bitrate = bitrate;
+            self.new_bitrate = Some(bitrate);
+        }
     }
 
     /// Make the next frame a keyframe, so a decoder can start from it
     pub fn request_keyframe(&mut self) {
-        self.frame_count = 0;
+        self.want_keyframe = true;
     }
-}
 
-#[async_trait]
-impl Encoder for H264Encoder {
-    async fn encode(&mut self, frame: &ScreenFrame) -> Result<Vec<u8>, CodecError> {
-        let width = frame.width as usize;
-        let height = frame.height as usize;
-
-        if width == 0 || height == 0 || frame.data.is_empty() {
-            return Err(CodecError::EncodingFailed("Empty frame data".into()));
+    /// Returns an Annex B access unit. An odd last row or column is cut off, as 4:2:0 needs even sizes.
+    pub fn encode(&mut self, frame: &ScreenFrame) -> Result<Vec<u8>, CodecError> {
+        let (width, height) = (frame.width as usize & !1, frame.height as usize & !1);
+        if !frame.is_valid() || width == 0 || height == 0 {
+            return Err(CodecError::EncodingFailed("invalid frame".into()));
         }
+        self.convert(frame, width, height)?;
 
-        // Convert BGRA to YUV420p
-        let yuv_buf = bgra_to_yuv_buffer(width, height, &frame.data);
-
-        let mut encoder = self.encoder.lock().map_err(|_| {
-            CodecError::EncodingFailed("Failed to acquire encoder lock".into())
-        })?;
-
-        // Periodically force an Intra-frame (IDR / Keyframe)
-        if self.frame_count % self.gop_size == 0 {
-            encoder.force_intra_frame();
-        }
-        self.frame_count = self.frame_count.wrapping_add(1);
-
-        // Encode frame to H.264 bitstream
-        let bitstream = encoder.encode(&yuv_buf)
-            .map_err(|e| CodecError::EncodingFailed(format!("OpenH264 encode error: {}", e)))?;
-
-        let bytes = bitstream.to_vec();
-        debug!(
-            "H.264 encoded frame {}: {} bytes (orig: {}x{})",
-            self.frame_count,
-            bytes.len(),
-            width,
-            height
-        );
-        Ok(bytes)
-    }
-
-    fn config(&self) -> &EncoderConfig {
-        &self.config
-    }
-
-    fn set_config(&mut self, config: EncoderConfig) -> Result<(), CodecError> {
-        self.config = config;
-        Ok(())
-    }
-}
-
-/// H.264 Video Decoder implementation using OpenH264
-pub struct H264Decoder {
-    decoder: Mutex<NativeDecoder>,
-}
-
-impl H264Decoder {
-    pub fn new() -> Result<Self, CodecError> {
-        let decoder = NativeDecoder::new()
-            .map_err(|e| CodecError::Other(e.to_string()))?;
-        Ok(Self {
-            decoder: Mutex::new(decoder),
-        })
-    }
-}
-
-#[async_trait]
-impl Decoder for H264Decoder {
-    async fn decode(&mut self, data: &[u8]) -> Result<ScreenFrame, CodecError> {
-        let mut decoder = self.decoder.lock().map_err(|_| {
-            CodecError::DecodingFailed("Failed to acquire decoder lock".into())
-        })?;
-
-        // Decode NAL packet
-        let decoded = decoder.decode(data)
-            .map_err(|e| CodecError::DecodingFailed(format!("OpenH264 decode error: {}", e)))?;
-
-        if let Some(yuv) = decoded {
-            let (w, h) = yuv.dimensions();
-            let mut rgba = vec![0u8; w * h * 4];
-            yuv.write_rgba8(&mut rgba);
-
-            Ok(ScreenFrame {
-                sequence: 0,
-                timestamp: 0,
-                data: rgba,
-                width: w as u32,
-                height: h as u32,
-                format: FrameFormat::Rgba,
-            })
+        if self.size != (width, height) {
+            // The encoder starts over with a keyframe, using the bitrate from its configuration
+            self.size = (width, height);
+            self.new_bitrate = Some(self.bitrate);
         } else {
-            Err(CodecError::DecodingFailed("No frame produced from NAL unit".into()))
+            if self.want_keyframe {
+                self.encoder.force_intra_frame();
+            }
+            if let Some(bitrate) = self.new_bitrate.take() {
+                self.apply_bitrate(bitrate);
+            }
+        }
+        self.want_keyframe = false;
+
+        let (y, chroma) = self.yuv.split_at(width * height);
+        let (u, v) = chroma.split_at(width * height / 4);
+        let source = YUVSlices::new((y, u, v), (width, height), (width, width / 2, width / 2));
+        let stream = self.encoder.encode_at(&source, Timestamp::ZERO).map_err(encoding_error)?;
+        Ok(stream.to_vec())
+    }
+
+    fn apply_bitrate(&mut self, bitrate: u32) {
+        let mut info = SBitrateInfo { iLayer: SPATIAL_LAYER_ALL, iBitrate: bitrate.min(i32::MAX as u32) as i32 };
+        // SAFETY: the option takes a pointer to this struct and copies it. The encoder exists since
+        // the first `encode`, which always runs before this.
+        let result = unsafe {
+            self.encoder.raw_api().set_option(ENCODER_OPTION_BITRATE, std::ptr::addr_of_mut!(info).cast())
+        };
+        if result != 0 {
+            tracing::warn!("H.264 encoder refused a bitrate of {} (code {})", bitrate, result);
         }
     }
 
-    fn codec_type(&self) -> CodecType {
-        CodecType::H264
+    fn convert(&mut self, frame: &ScreenFrame, width: usize, height: usize) -> Result<(), CodecError> {
+        self.yuv.resize(width * height * 3 / 2, 0);
+        let (y, chroma) = self.yuv.split_at_mut(width * height);
+        let (u, v) = chroma.split_at_mut(width * height / 4);
+        let mut planes = YuvPlanarImageMut {
+            y_plane: BufferStoreMut::Borrowed(y),
+            y_stride: width as u32,
+            u_plane: BufferStoreMut::Borrowed(u),
+            u_stride: width as u32 / 2,
+            v_plane: BufferStoreMut::Borrowed(v),
+            v_stride: width as u32 / 2,
+            width: width as u32,
+            height: height as u32,
+        };
+        let convert = match frame.format {
+            PixelFormat::Bgra => yuv::bgra_to_yuv420,
+            PixelFormat::Rgba => yuv::rgba_to_yuv420,
+        };
+        convert(
+            &mut planes,
+            &frame.data,
+            frame.width * 4,
+            YuvRange::Limited,
+            YuvStandardMatrix::Bt601,
+            YuvConversionMode::Balanced,
+        )
+        .map_err(encoding_error)
     }
+}
+
+fn encoding_error(error: impl std::fmt::Display) -> CodecError {
+    CodecError::EncodingFailed(error.to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use openh264::decoder::Decoder;
+    use openh264::formats::YUVSource;
 
-    #[tokio::test]
-    async fn test_h264_encode_decode_roundtrip() {
-        let width = 64u32;
-        let height = 64u32;
-        // Generate a 64x64 test pattern in BGRA
-        let mut bgra = vec![0u8; (width * height * 4) as usize];
-        for (i, pixel) in bgra.chunks_exact_mut(4).enumerate() {
-            pixel[0] = (i % 255) as u8;       // B
-            pixel[1] = ((i * 2) % 255) as u8; // G
-            pixel[2] = 200;                  // R
-            pixel[3] = 255;                  // A
-        }
-
-        let frame = ScreenFrame {
-            sequence: 1,
-            timestamp: 1000,
-            data: bgra,
-            width,
-            height,
-            format: FrameFormat::Bgra,
-        };
-
-        let mut encoder = H264Encoder::with_bitrate(2000).expect("Create encoder");
-        let encoded_bytes = encoder.encode(&frame).await.expect("Encode frame");
-        assert!(!encoded_bytes.is_empty(), "Encoded H.264 stream should not be empty");
-
-        let mut decoder = H264Decoder::new().expect("Create decoder");
-        let decoded_frame = decoder.decode(&encoded_bytes).await.expect("Decode frame");
-        assert_eq!(decoded_frame.width, width);
-        assert_eq!(decoded_frame.height, height);
-        assert_eq!(decoded_frame.data.len(), (width * height * 4) as usize);
+    fn picture(width: u32, height: u32, bgr: [u8; 3]) -> ScreenFrame {
+        let data = [bgr[0], bgr[1], bgr[2], 255].repeat((width * height) as usize);
+        ScreenFrame { data, width, height, format: PixelFormat::Bgra }
     }
 
-    #[tokio::test]
-    async fn requested_keyframe_starts_with_parameter_sets() {
-        let frame = ScreenFrame {
-            sequence: 1,
-            timestamp: 0,
-            data: vec![90; 64 * 64 * 4],
-            width: 64,
-            height: 64,
-            format: FrameFormat::Bgra,
-        };
-        // The viewer reads the codec level from the SPS (NAL type 7)
-        let starts_with_sps = |data: &[u8]| data.starts_with(&[0, 0, 0, 1]) && data[4] & 0x1F == 7;
+    /// The viewer starts decoding at an SPS (NAL type 7) and reads the codec level from it
+    fn is_keyframe(data: &[u8]) -> bool {
+        data.starts_with(&[0, 0, 0, 1]) && data[4] & 0x1F == 7
+    }
 
-        let mut encoder = H264Encoder::with_bitrate(2000).unwrap();
-        assert!(starts_with_sps(&encoder.encode(&frame).await.unwrap()));
-        assert!(!starts_with_sps(&encoder.encode(&frame).await.unwrap()));
+    #[test]
+    fn colours_survive_and_odd_sizes_are_cropped() {
+        for (width, height) in [(64, 64), (65, 67)] {
+            let mut encoder = H264Encoder::new(2_000_000, 30.0).unwrap();
+            let data = encoder.encode(&picture(width, height, [30, 60, 200])).unwrap();
+            let mut decoder = Decoder::new().unwrap();
+            let decoded = decoder.decode(&data).unwrap().expect("a picture");
+            let (w, h) = decoded.dimensions();
+            assert_eq!((w, h), (width as usize & !1, height as usize & !1));
+            // Red 200, green 60, blue 30 in limited-range BT.601
+            for (plane, expected) in [(decoded.y(), 100), (decoded.u(), 94), (decoded.v(), 192)] {
+                assert!(plane[0].abs_diff(expected) <= 3, "{} instead of {expected}", plane[0]);
+            }
+        }
+    }
+
+    #[test]
+    fn keyframes_only_at_the_start_on_request_and_for_new_sizes() {
+        let mut encoder = H264Encoder::new(2_000_000, 30.0).unwrap();
+        let small = picture(64, 64, [90, 90, 90]);
+        assert!(is_keyframe(&encoder.encode(&small).unwrap()));
+        for _ in 0..100 {
+            assert!(!is_keyframe(&encoder.encode(&small).unwrap()));
+        }
         encoder.request_keyframe();
-        assert!(starts_with_sps(&encoder.encode(&frame).await.unwrap()));
+        assert!(is_keyframe(&encoder.encode(&small).unwrap()));
+        assert!(is_keyframe(&encoder.encode(&picture(128, 64, [90, 90, 90])).unwrap()));
+    }
+
+    #[test]
+    fn bitrate_changes_take_effect() {
+        let mut encoder = H264Encoder::new(8_000_000, 30.0).unwrap();
+        // Noise moves every frame, so the rate control has to work
+        let mut seed = 1u32;
+        let mut noise = |encoder: &mut H264Encoder| {
+            let mut frame = picture(640, 480, [0, 0, 0]);
+            for byte in &mut frame.data {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                *byte = (seed >> 26) as u8;
+            }
+            encoder.encode(&frame).unwrap().len()
+        };
+        let mut total = |encoder: &mut H264Encoder| (0..40).map(|_| noise(encoder)).sum::<usize>();
+        let high = total(&mut encoder);
+        encoder.set_bitrate(500_000);
+        total(&mut encoder);
+        let low = total(&mut encoder);
+        assert!(low * 2 < high, "high {high}, low {low}");
     }
 }

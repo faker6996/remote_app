@@ -1,13 +1,9 @@
-pub mod jpeg;
-pub mod tile;
-pub mod color_convert;
-pub mod h264;
+//! Video compression: H.264 for the whole screen, JPEG for tiles and as the fallback.
 
-pub use jpeg::{JpegEncoder, JpegDecoder};
-pub use tile::{TileManager, DirtyTile};
-pub use color_convert::{bgra_to_yuv420p, bgra_to_yuv_buffer};
-pub use h264::{H264Encoder, H264Decoder};
+mod changes;
+mod h264;
+mod jpeg;
 
-// Re-export core traits
-pub use rd_core::domain::ports::{Encoder, Decoder};
-pub use rd_core::domain::models::{EncoderConfig, CodecType, FrameFormat};
+pub use changes::{find_changes, Changes, Rect};
+pub use h264::H264Encoder;
+pub use jpeg::{encode_frame as encode_jpeg, encode_tile as encode_jpeg_tile};

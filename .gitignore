@@ -17,7 +17,6 @@ node_modules/
 dist/
 dist-ssr/
 .parcel-cache/
-package-lock.json
 yarn.lock
 pnpm-lock.yaml
 

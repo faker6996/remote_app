@@ -3,6 +3,8 @@ name = "rd-transport"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
 
 [dependencies]
 rd-core = { path = "../rd-core" }
@@ -11,8 +13,6 @@ rd-core = { path = "../rd-core" }
 tokio = { workspace = true }
 async-trait = { workspace = true }
 
-# QUIC
-quinn = { workspace = true }
 rustls = { workspace = true }
 
 # Serialization
@@ -27,12 +27,6 @@ anyhow = { workspace = true }
 
 # Logging
 tracing = { workspace = true }
-
-# Utilities
-tokio-util = { workspace = true }
-
-# TLS certificate generation (development)
-rcgen = "0.13"
 
 # WebRTC P2P
 webrtc = "0.11"
