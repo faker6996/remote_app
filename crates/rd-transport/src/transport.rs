@@ -9,20 +9,12 @@ use rd_core::{Channel, ProtocolMessage, Transport, TransportError};
 use sha2::{Digest, Sha256};
 use tokio::sync::{mpsc, Mutex};
 use tokio::time::{timeout, Instant};
+use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
-use webrtc::{
-    api::APIBuilder,
-    data_channel::{
-        data_channel_init::RTCDataChannelInit, data_channel_message::DataChannelMessage,
-        data_channel_state::RTCDataChannelState, RTCDataChannel,
-    },
-    ice_transport::{
-        ice_candidate::RTCIceCandidateInit, ice_gathering_state::RTCIceGatheringState, ice_server::RTCIceServer,
-    },
-    peer_connection::{
-        configuration::RTCConfiguration, peer_connection_state::RTCPeerConnectionState,
-        sdp::session_description::RTCSessionDescription, RTCPeerConnection,
-    },
+use webrtc::data_channel::{DataChannel, DataChannelEvent, RTCDataChannelInit, RTCDataChannelState};
+use webrtc::peer_connection::{
+    PeerConnection, PeerConnectionBuilder, PeerConnectionEventHandler, RTCConfigurationBuilder, RTCIceCandidateInit,
+    RTCIceServer, RTCPeerConnectionIceEvent, RTCPeerConnectionState, RTCSessionDescription,
 };
 
 use crate::fragment::{self, Assembler};
@@ -36,79 +28,200 @@ const MAX_EARLY_CANDIDATES: usize = 64;
 /// Received messages waiting to be handled, per channel. The sender has to wait beyond that.
 const INBOX_SIZE: usize = 64;
 
-type Channels = [Arc<RTCDataChannel>; Channel::ALL.len()];
+type Channels = [OpenChannel; Channel::ALL.len()];
+type Inboxes = [mpsc::Receiver<ProtocolMessage>; Channel::ALL.len()];
 
 /// Connection to another device; cheap to clone. Call `close` when done with it.
 #[derive(Clone)]
 pub struct WebRTCTransport(Arc<Inner>);
 
 struct Inner {
-    peer_connection: Arc<RTCPeerConnection>,
+    peer_connection: Arc<dyn PeerConnection>,
     channels: Channels,
     /// One sender at a time, or the packets of two messages would mix
     sending: [Mutex<()>; Channel::ALL.len()],
     inboxes: [Mutex<mpsc::Receiver<ProtocolMessage>>; Channel::ALL.len()],
-    outlets: Outlets,
+    closed: CancellationToken,
     remote_peer_id: String,
     channel_binding: [u8; 32],
     /// Applies late ICE candidates
     _candidates: AbortOnDrop,
 }
 
-/// Where received messages go. Closing makes `recv` return `Closed` once the inboxes are drained.
-#[derive(Clone)]
-struct Outlets(Arc<StdMutex<Option<[mpsc::Sender<ProtocolMessage>; Channel::ALL.len()]>>>);
+struct OpenChannel {
+    dc: Arc<dyn DataChannel>,
+    /// Receives what arrives on it
+    _reader: AbortOnDrop,
+}
 
-impl Outlets {
-    fn new() -> (Self, [mpsc::Receiver<ProtocolMessage>; Channel::ALL.len()]) {
-        let [(a, ra), (b, rb), (c, rc), (d, rd)] = Channel::ALL.map(|_| mpsc::channel(INBOX_SIZE));
-        (Self(Arc::new(StdMutex::new(Some([a, b, c, d])))), [ra, rb, rc, rd])
-    }
-
-    fn sender(&self, channel: Channel) -> Option<mpsc::Sender<ProtocolMessage>> {
-        let senders = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        senders.as_ref().map(|s| s[channel as usize].clone())
-    }
-
-    fn close(&self) {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).take();
-    }
-
-    /// Receive everything that arrives on a data channel
-    fn attach(&self, dc: &RTCDataChannel, channel: Channel) {
-        let outlets = self.clone();
-        // Packets are delivered one after another, so this lock is never contended
-        let assembler = Arc::new(StdMutex::new(Assembler::new(channel.max_message_size())));
-        dc.on_message(Box::new(move |packet: DataChannelMessage| {
-            let received = {
-                let mut assembler = assembler.lock().unwrap_or_else(PoisonError::into_inner);
-                assembler.push(&packet.data)
-            };
-            let outlets = outlets.clone();
-            Box::pin(async move {
-                let message = match received {
-                    Ok(None) => return,
+impl OpenChannel {
+    /// Pass on messages until the channel closes, which also closes the `inbox`
+    fn new(
+        dc: Arc<dyn DataChannel>,
+        channel: Channel,
+        inbox: mpsc::Sender<ProtocolMessage>,
+        closed: CancellationToken,
+    ) -> Self {
+        let (source, stop) = (dc.clone(), closed.clone());
+        let read = async move {
+            let mut assembler = Assembler::new(channel.max_message_size());
+            while let Some(event) = source.poll().await {
+                let packet = match event {
+                    DataChannelEvent::OnMessage(packet) => packet,
+                    DataChannelEvent::OnClose => return,
+                    _ => continue,
+                };
+                let message = match assembler.push(&packet.data) {
+                    Ok(None) => continue,
                     Ok(Some(data)) => postcard::from_bytes::<ProtocolMessage>(&data).ok(),
                     Err(fragment::Malformed) => None,
                 };
                 match message {
+                    // The other device has to wait while the inbox is full
                     Some(message) if message.channel() == channel => {
-                        if let Some(sender) = outlets.sender(channel) {
-                            let _ = sender.send(message).await;
+                        if inbox.send(message).await.is_err() {
+                            return;
                         }
                     }
                     _ => {
                         warn!("Closing the connection: invalid data on channel {:?}", channel);
-                        outlets.close();
+                        closed.cancel();
                     }
                 }
-            })
-        }));
-        let outlets = self.clone();
-        dc.on_close(Box::new(move || {
-            outlets.close();
-            Box::pin(async {})
-        }));
+            }
+        };
+        let reader = tokio::spawn(async move {
+            tokio::select! {
+                _ = read => {}
+                _ = stop.cancelled() => {}
+            }
+        });
+        Self { dc, _reader: AbortOnDrop(reader) }
+    }
+}
+
+/// Reacts to what the peer connection reports
+struct Handler {
+    signaling: SignalSender,
+    remote: String,
+    closed: CancellationToken,
+    /// For channels opened by the other device; empty for those opened here
+    outlets: StdMutex<[Option<mpsc::Sender<ProtocolMessage>>; Channel::ALL.len()]>,
+    opened: mpsc::UnboundedSender<(Channel, OpenChannel)>,
+}
+
+#[async_trait]
+impl PeerConnectionEventHandler for Handler {
+    /// Forward local ICE candidates to the remote peer
+    async fn on_ice_candidate(&self, event: RTCPeerConnectionIceEvent) {
+        let Ok(RTCIceCandidateInit { candidate, sdp_mid, sdp_mline_index, .. }) = event.candidate.to_json() else {
+            return;
+        };
+        let peer_id = self.remote.clone();
+        let _ = self.signaling.send(SignalMessage::IceCandidate { peer_id, candidate, sdp_mid, sdp_mline_index }).await;
+    }
+
+    async fn on_connection_state_change(&self, state: RTCPeerConnectionState) {
+        info!("Peer connection state: {}", state);
+        // After an orderly end the channels close by themselves, once everything is read
+        if state == RTCPeerConnectionState::Failed {
+            self.closed.cancel();
+        }
+    }
+
+    async fn on_data_channel(&self, dc: Arc<dyn DataChannel>) {
+        let Ok(label) = dc.label().await else { return };
+        let Some(channel) = Channel::ALL.into_iter().find(|c| c.label() == label) else { return };
+        let outlet = self.outlets.lock().unwrap_or_else(PoisonError::into_inner)[channel as usize].take();
+        if let Some(outlet) = outlet {
+            let _ = self.opened.send((channel, OpenChannel::new(dc, channel, outlet, self.closed.clone())));
+        }
+    }
+}
+
+/// A peer connection whose channels are not open yet
+struct Connecting {
+    pc: Arc<dyn PeerConnection>,
+    closed: CancellationToken,
+    remote: String,
+    inboxes: Inboxes,
+    /// Channels that the other device opened
+    opened: mpsc::UnboundedReceiver<(Channel, OpenChannel)>,
+    /// For the channels that are opened here
+    outlets: Option<[mpsc::Sender<ProtocolMessage>; Channel::ALL.len()]>,
+}
+
+impl Connecting {
+    async fn new(
+        ice_servers: &[IceServer],
+        signaling: SignalSender,
+        remote: String,
+        role: Role,
+    ) -> Result<Self, anyhow::Error> {
+        let [(a, ra), (b, rb), (c, rc), (d, rd)] = Channel::ALL.map(|_| mpsc::channel(INBOX_SIZE));
+        let outlets = [a, b, c, d];
+        let (outlets, remote_outlets) = match role {
+            Role::Caller => (Some(outlets), Default::default()),
+            Role::Callee => (None, outlets.map(Some)),
+        };
+        let closed = CancellationToken::new();
+        let (opened_tx, opened) = mpsc::unbounded_channel();
+        let handler = Arc::new(Handler {
+            signaling,
+            remote: remote.clone(),
+            closed: closed.clone(),
+            outlets: StdMutex::new(remote_outlets),
+            opened: opened_tx,
+        });
+        let build = |addresses: Vec<&'static str>| {
+            let config = RTCConfigurationBuilder::new().with_ice_servers(rtc_ice_servers(ice_servers)).build();
+            PeerConnectionBuilder::new()
+                .with_configuration(config)
+                .with_handler(handler.clone())
+                .with_udp_addrs(addresses)
+                .build()
+        };
+        let pc: Arc<dyn PeerConnection> = match build(vec!["0.0.0.0:0", "[::]:0"]).await {
+            Ok(pc) => Arc::new(pc),
+            Err(e) => {
+                debug!("Trying again without IPv6: {}", e);
+                Arc::new(build(vec!["0.0.0.0:0"]).await?)
+            }
+        };
+        Ok(Self { pc, closed, remote, inboxes: [ra, rb, rc, rd], opened, outlets })
+    }
+
+    /// Wait for the channels to open; closes the peer connection on any failure
+    async fn finish(
+        self,
+        role: Role,
+        result: Result<(Channels, AbortOnDrop), anyhow::Error>,
+    ) -> Result<WebRTCTransport, anyhow::Error> {
+        let opened = async {
+            let (channels, candidates) = result?;
+            wait_open(&channels).await?;
+            let binding = channel_binding(&*self.pc, role).await?;
+            Ok::<_, anyhow::Error>((channels, candidates, binding))
+        };
+        match opened.await {
+            Ok((channels, candidates, channel_binding)) => {
+                info!("Connected to {}", self.remote);
+                Ok(WebRTCTransport(Arc::new(Inner {
+                    peer_connection: self.pc,
+                    channels,
+                    sending: Default::default(),
+                    inboxes: self.inboxes.map(Mutex::new),
+                    closed: self.closed,
+                    remote_peer_id: self.remote,
+                    channel_binding,
+                    _candidates: candidates,
+                })))
+            }
+            Err(e) => {
+                close_connection(&*self.pc).await;
+                Err(e)
+            }
+        }
     }
 }
 
@@ -204,41 +317,21 @@ pub struct Offer {
 
 impl Offer {
     pub async fn accept(self) -> Result<WebRTCTransport, anyhow::Error> {
-        let (pc, outlets, inboxes) = new_peer_connection(&self.ice_servers).await?;
-        let remote = self.remote.clone();
-        let result = answer_offer(&pc, &outlets, self).await;
-        WebRTCTransport::finish(pc, outlets, inboxes, remote, Role::Callee, result).await
+        let signaling = self.signals.clone();
+        let mut connecting = Connecting::new(&self.ice_servers, signaling, self.remote.clone(), Role::Callee).await?;
+        let result = answer_offer(&mut connecting, self).await;
+        connecting.finish(Role::Callee, result).await
     }
 }
 
-async fn answer_offer(
-    pc: &Arc<RTCPeerConnection>,
-    outlets: &Outlets,
-    offer: Offer,
-) -> Result<(Channels, AbortOnDrop), anyhow::Error> {
-    let (dc_tx, mut dc_rx) = mpsc::unbounded_channel();
-    let seen = StdMutex::new([false; Channel::ALL.len()]);
-    let outlets = outlets.clone();
-    pc.on_data_channel(Box::new(move |dc| {
-        let channel = Channel::ALL.into_iter().find(|c| c.label() == dc.label());
-        if let Some(channel) = channel {
-            let mut seen = seen.lock().unwrap_or_else(PoisonError::into_inner);
-            if !std::mem::replace(&mut seen[channel as usize], true) {
-                outlets.attach(&dc, channel);
-                let _ = dc_tx.send((channel, dc));
-            }
-        }
-        Box::pin(async {})
-    }));
-
+async fn answer_offer(connecting: &mut Connecting, offer: Offer) -> Result<(Channels, AbortOnDrop), anyhow::Error> {
     let Offer { remote, sdp, signals, mut candidates, .. } = offer;
-    send_local_candidates(pc, signals.clone(), &remote);
+    let pc = connecting.pc.clone();
     pc.set_remote_description(RTCSessionDescription::offer(sdp)?).await?;
     let answer = pc.create_answer(None).await?;
     pc.set_local_description(answer.clone()).await?;
     signals.send(SignalMessage::Answer { peer_id: remote, sdp: answer.sdp }).await?;
 
-    let pc = pc.clone();
     let apply_candidates = AbortOnDrop(tokio::spawn(async move {
         while let Some(candidate) = candidates.recv().await {
             let _ = pc.add_ice_candidate(candidate).await;
@@ -248,8 +341,8 @@ async fn answer_offer(
     let all_channels = async {
         let mut channels = Channel::ALL.map(|_| None);
         while channels.iter().any(Option::is_none) {
-            let (channel, dc) = dc_rx.recv().await?;
-            channels[channel as usize] = Some(dc);
+            let (channel, open) = connecting.opened.recv().await?;
+            channels[channel as usize] = Some(open);
         }
         Some(channels.map(|c| c.expect("checked above")))
     };
@@ -258,26 +351,23 @@ async fn answer_offer(
 }
 
 async fn send_offer(
-    pc: &Arc<RTCPeerConnection>,
-    outlets: &Outlets,
+    connecting: &mut Connecting,
     mut signaling: SignalingClient,
-    remote: &str,
 ) -> Result<(Channels, AbortOnDrop), anyhow::Error> {
+    let (pc, remote) = (&connecting.pc, connecting.remote.as_str());
     let mut channels = Vec::new();
-    for channel in Channel::ALL {
+    for (channel, outlet) in Channel::ALL.into_iter().zip(connecting.outlets.take().into_iter().flatten()) {
         // Late sound is worse than a gap
         let options = (channel == Channel::Audio).then(|| RTCDataChannelInit {
-            ordered: Some(false),
+            ordered: false,
             max_retransmits: Some(0),
             ..Default::default()
         });
         let dc = pc.create_data_channel(channel.label(), options).await?;
-        outlets.attach(&dc, channel);
-        channels.push(dc);
+        channels.push(OpenChannel::new(dc, channel, outlet, connecting.closed.clone()));
     }
     let channels = Channels::try_from(channels).ok().expect("one per channel");
 
-    send_local_candidates(pc, signaling.sender(), remote);
     let offer = pc.create_offer(None).await?;
     pc.set_local_description(offer.clone()).await?;
     signaling
@@ -309,48 +399,8 @@ async fn send_offer(
     Ok((channels, receive_candidates(pc.clone(), signaling, remote.to_string())))
 }
 
-async fn new_peer_connection(
-    ice_servers: &[IceServer],
-) -> Result<(Arc<RTCPeerConnection>, Outlets, [mpsc::Receiver<ProtocolMessage>; Channel::ALL.len()]), anyhow::Error> {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-    let config = RTCConfiguration { ice_servers: rtc_ice_servers(ice_servers), ..Default::default() };
-    let pc = Arc::new(APIBuilder::new().build().new_peer_connection(config).await?);
-
-    let (outlets, inboxes) = Outlets::new();
-    let outlets_for_state = outlets.clone();
-    pc.on_peer_connection_state_change(Box::new(move |state| {
-        info!("Peer connection state: {}", state);
-        if matches!(state, RTCPeerConnectionState::Failed | RTCPeerConnectionState::Closed) {
-            outlets_for_state.close();
-        }
-        Box::pin(async {})
-    }));
-    Ok((pc, outlets, inboxes))
-}
-
-/// Forward local ICE candidates to the remote peer
-fn send_local_candidates(pc: &RTCPeerConnection, signaling: SignalSender, remote: &str) {
-    let remote = remote.to_string();
-    pc.on_ice_candidate(Box::new(move |candidate| {
-        let signaling = signaling.clone();
-        let peer_id = remote.clone();
-        Box::pin(async move {
-            if let Some(Ok(json)) = candidate.map(|c| c.to_json()) {
-                let _ = signaling
-                    .send(SignalMessage::IceCandidate {
-                        peer_id,
-                        candidate: json.candidate,
-                        sdp_mid: json.sdp_mid,
-                        sdp_mline_index: json.sdp_mline_index,
-                    })
-                    .await;
-            }
-        })
-    }));
-}
-
 /// Apply ICE candidates from the remote peer for as long as the returned guard lives
-fn receive_candidates(pc: Arc<RTCPeerConnection>, mut signaling: SignalingClient, remote: String) -> AbortOnDrop {
+fn receive_candidates(pc: Arc<dyn PeerConnection>, mut signaling: SignalingClient, remote: String) -> AbortOnDrop {
     AbortOnDrop(tokio::spawn(async move {
         loop {
             match signaling.recv().await {
@@ -370,32 +420,18 @@ fn candidate_init(candidate: String, sdp_mid: Option<String>, sdp_mline_index: O
     RTCIceCandidateInit { candidate, sdp_mid, sdp_mline_index, ..Default::default() }
 }
 
-/// Local addresses found after closing would keep their sockets and tasks forever (webrtc-ice 0.11),
-/// so a connection that is still looking for some is closed later, in the background.
-async fn close_connection(pc: Arc<RTCPeerConnection>) {
-    const GATHERING_LIMIT: Duration = Duration::from_secs(15);
-
-    let close = |pc: Arc<RTCPeerConnection>| async move {
-        if let Err(e) = pc.close().await {
-            debug!("Closing the connection: {}", e);
-        }
-    };
-    if pc.ice_gathering_state() != RTCIceGatheringState::Gathering {
-        return close(pc).await;
+async fn close_connection(pc: &dyn PeerConnection) {
+    if let Err(e) = pc.close().await {
+        debug!("Closing the connection: {}", e);
     }
-    tokio::spawn(async move {
-        let start = Instant::now();
-        while pc.ice_gathering_state() == RTCIceGatheringState::Gathering && start.elapsed() < GATHERING_LIMIT {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-        close(pc).await;
-    });
 }
 
 async fn wait_open(channels: &Channels) -> Result<(), ConnectError> {
     let all_open = async {
-        while channels.iter().any(|dc| dc.ready_state() != RTCDataChannelState::Open) {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+        for channel in channels {
+            while !matches!(channel.dc.ready_state().await, Ok(RTCDataChannelState::Open)) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
         }
     };
     timeout(OPEN_TIMEOUT, all_open).await.map_err(|_| ConnectError::NoRoute)
@@ -404,21 +440,19 @@ async fn wait_open(channels: &Channels) -> Result<(), ConnectError> {
 /// Hash of the certificates both ends really use for DTLS. The two peers compute the same value
 /// only if nobody sits in between, so it is what authentication must be tied to. The remote part
 /// comes from the handshake, not from the SDP, which the signaling server could have changed.
-async fn channel_binding(pc: &RTCPeerConnection, role: Role) -> Result<[u8; 32], anyhow::Error> {
-    let dtls = pc.sctp().transport();
-    let local = dtls
-        .get_local_parameters()?
-        .fingerprints
-        .into_iter()
-        .find(|f| f.algorithm == "sha-256")
+async fn channel_binding(pc: &dyn PeerConnection, role: Role) -> Result<[u8; 32], anyhow::Error> {
+    let description = pc.local_description().await.ok_or_else(|| anyhow::anyhow!("no local description"))?;
+    let local = description
+        .sdp
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("a=fingerprint:sha-256 "))
         .ok_or_else(|| anyhow::anyhow!("no local certificate"))?
-        .value
         .to_lowercase();
-    let certificate = dtls.get_remote_certificate().await;
-    if certificate.is_empty() {
-        anyhow::bail!("no remote certificate");
-    }
-    let remote = Sha256::digest(&certificate).iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(":");
+    let sctp = pc.sctp().await.ok_or_else(|| anyhow::anyhow!("no transport for data channels"))?;
+    let certificates = sctp.transport().get_remote_certificates().await?;
+    // The first one is what the other end has the key for
+    let certificate = certificates.first().ok_or_else(|| anyhow::anyhow!("no remote certificate"))?;
+    let remote = Sha256::digest(certificate).iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(":");
 
     let (caller, callee) = match role {
         Role::Caller => (local, remote),
@@ -452,45 +486,11 @@ impl WebRTCTransport {
         // A caller never needs its ID back, so its token is not kept
         let token = format!("{:032x}", rand::random::<u128>());
         let signaling = SignalingClient::connect(signaling_url, local_peer_id, &token).await?;
-        let (pc, outlets, inboxes) = new_peer_connection(signaling.ice_servers()).await?;
-        let result = send_offer(&pc, &outlets, signaling, remote_peer_id).await;
-        Self::finish(pc, outlets, inboxes, remote_peer_id.to_string(), Role::Caller, result).await
-    }
-
-    /// Wait for the channels to open; closes the peer connection on any failure
-    async fn finish(
-        peer_connection: Arc<RTCPeerConnection>,
-        outlets: Outlets,
-        inboxes: [mpsc::Receiver<ProtocolMessage>; Channel::ALL.len()],
-        remote_peer_id: String,
-        role: Role,
-        result: Result<(Channels, AbortOnDrop), anyhow::Error>,
-    ) -> Result<Self, anyhow::Error> {
-        let opened = async {
-            let (channels, candidates) = result?;
-            wait_open(&channels).await?;
-            let binding = channel_binding(&peer_connection, role).await?;
-            Ok::<_, anyhow::Error>((channels, candidates, binding))
-        };
-        match opened.await {
-            Ok((channels, candidates, channel_binding)) => {
-                info!("Connected to {}", remote_peer_id);
-                Ok(Self(Arc::new(Inner {
-                    peer_connection,
-                    channels,
-                    sending: Default::default(),
-                    inboxes: inboxes.map(Mutex::new),
-                    outlets,
-                    remote_peer_id,
-                    channel_binding,
-                    _candidates: candidates,
-                })))
-            }
-            Err(e) => {
-                close_connection(peer_connection).await;
-                Err(e)
-            }
-        }
+        let sender = signaling.sender();
+        let mut connecting =
+            Connecting::new(signaling.ice_servers(), sender, remote_peer_id.to_string(), Role::Caller).await?;
+        let result = send_offer(&mut connecting, signaling).await;
+        connecting.finish(Role::Caller, result).await
     }
 
     pub fn remote_peer_id(&self) -> &str {
@@ -512,10 +512,10 @@ impl WebRTCTransport {
         if data.len() > channel.max_message_size() {
             return Err(TransportError::SendFailed("message is too large".into()));
         }
-        let dc = &self.0.channels[channel as usize];
+        let dc = &self.0.channels[channel as usize].dc;
         let _turn = self.0.sending[channel as usize].lock().await;
         for packet in fragment::split(&data) {
-            dc.send(&packet).await.map_err(|e| TransportError::SendFailed(e.to_string()))?;
+            dc.send(packet).await.map_err(|e| TransportError::SendFailed(e.to_string()))?;
         }
         Ok(())
     }
@@ -527,18 +527,18 @@ impl WebRTCTransport {
 
     /// Bytes sent on a channel that the other device has not received yet
     pub async fn queued(&self, channel: Channel) -> usize {
-        self.0.channels[channel as usize].buffered_amount().await
+        self.0.channels[channel as usize].dc.outstanding_bytes().await.unwrap_or(0)
     }
 
     pub async fn close(&self) {
-        self.0.outlets.close();
-        close_connection(self.0.peer_connection.clone()).await;
+        self.0.closed.cancel();
+        close_connection(&*self.0.peer_connection).await;
     }
 
     /// Close once control messages are delivered, so the peer learns why (waits at most 1 second)
     pub async fn close_after_flush(&self) {
         let start = Instant::now();
-        while self.0.peer_connection.connection_state() == RTCPeerConnectionState::Connected
+        while !self.0.closed.is_cancelled()
             && self.queued(Channel::Control).await > 0
             && start.elapsed() < Duration::from_secs(1)
         {

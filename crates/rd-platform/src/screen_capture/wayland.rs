@@ -1,4 +1,4 @@
-use ashpd::desktop::screencast::{CursorMode, Screencast, SourceType};
+use ashpd::desktop::screencast::{CursorMode, Screencast, SelectSourcesOptions, SourceType};
 use ashpd::desktop::PersistMode;
 use async_trait::async_trait;
 use pipewire as pw;
@@ -49,21 +49,20 @@ async fn run_portal_pipewire_capture(
     portal_ready: Arc<AtomicBool>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let proxy = Screencast::new().await?;
-    let session = proxy.create_session().await?;
+    let session = proxy.create_session(Default::default()).await?;
 
     info!("Requesting ScreenCast sources from XDG Desktop Portal...");
     proxy
         .select_sources(
             &session,
-            CursorMode::Embedded,
-            SourceType::Monitor | SourceType::Window,
-            false,
-            None,
-            PersistMode::DoNot,
+            SelectSourcesOptions::default()
+                .set_cursor_mode(CursorMode::EMBEDDED)
+                .set_sources(SourceType::MONITOR | SourceType::WINDOW)
+                .set_persist_mode(PersistMode::DoNot),
         )
         .await?;
 
-    let response = proxy.start(&session, None).await?;
+    let response = proxy.start(&session, None, Default::default()).await?;
     let streams = response.response()?.streams().to_vec();
 
     if streams.is_empty() {
@@ -74,7 +73,7 @@ async fn run_portal_pipewire_capture(
     let node_id = streams[0].pipe_wire_node_id();
     info!("ScreenCast portal granted stream with PipeWire Node ID: {}", node_id);
 
-    let owned_fd = proxy.open_pipe_wire_remote(&session).await?;
+    let owned_fd = proxy.open_pipe_wire_remote(&session, Default::default()).await?;
     info!("Obtained PipeWire remote file descriptor from portal");
 
     portal_ready.store(true, Ordering::SeqCst);

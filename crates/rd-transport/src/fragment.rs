@@ -2,7 +2,7 @@
 //!
 //! A packet is one byte (0: more follows, 1: last one) followed by a part of the message.
 
-use bytes::Bytes;
+use bytes::{BufMut, BytesMut};
 
 /// Data channels carry at most 64 KB per packet
 pub const MAX_PAYLOAD: usize = 60_000;
@@ -10,15 +10,15 @@ pub const MAX_PAYLOAD: usize = 60_000;
 const MORE: u8 = 0;
 const LAST: u8 = 1;
 
-pub fn split(message: &[u8]) -> impl Iterator<Item = Bytes> + '_ {
+pub fn split(message: &[u8]) -> impl Iterator<Item = BytesMut> + '_ {
     let count = message.len().div_ceil(MAX_PAYLOAD).max(1);
     (0..count).map(move |i| {
         let start = i * MAX_PAYLOAD;
         let end = (start + MAX_PAYLOAD).min(message.len());
-        let mut packet = Vec::with_capacity(1 + end - start);
-        packet.push(if i + 1 == count { LAST } else { MORE });
+        let mut packet = BytesMut::with_capacity(1 + end - start);
+        packet.put_u8(if i + 1 == count { LAST } else { MORE });
         packet.extend_from_slice(&message[start..end]);
-        packet.into()
+        packet
     })
 }
 

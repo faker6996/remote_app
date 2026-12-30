@@ -12,6 +12,7 @@ rd-core = { path = "../rd-core" }
 # Async
 tokio = { workspace = true }
 async-trait = { workspace = true }
+tokio-util = "0.7"
 
 rustls = { workspace = true }
 
@@ -29,7 +30,7 @@ anyhow = { workspace = true }
 tracing = { workspace = true }
 
 # WebRTC P2P
-webrtc = "0.11"
+webrtc = "0.21"
 # The bundled certificate roots make wss:// work the same on every system
 tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
 futures-util = "0.3"

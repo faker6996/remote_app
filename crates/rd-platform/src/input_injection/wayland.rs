@@ -1,5 +1,5 @@
 use super::scroll;
-use ashpd::desktop::remote_desktop::{DeviceType, KeyState, RemoteDesktop};
+use ashpd::desktop::remote_desktop::{DeviceType, KeyState, RemoteDesktop, SelectDevicesOptions};
 use ashpd::desktop::PersistMode;
 use async_trait::async_trait;
 use rd_core::domain::{
@@ -39,7 +39,7 @@ impl WaylandInputInjector {
                 }
             };
 
-            let session = match proxy.create_session().await {
+            let session = match proxy.create_session(Default::default()).await {
                 Ok(s) => s,
                 Err(e) => {
                     error!("Failed to create RemoteDesktop portal session: {}", e);
@@ -48,14 +48,19 @@ impl WaylandInputInjector {
             };
 
             if let Err(e) = proxy
-                .select_devices(&session, DeviceType::Keyboard | DeviceType::Pointer, None, PersistMode::DoNot)
+                .select_devices(
+                    &session,
+                    SelectDevicesOptions::default()
+                        .set_devices(DeviceType::KEYBOARD | DeviceType::POINTER)
+                        .set_persist_mode(PersistMode::DoNot),
+                )
                 .await
             {
                 error!("Failed to select devices on RemoteDesktop portal: {}", e);
                 return;
             }
 
-            match proxy.start(&session, None).await {
+            match proxy.start(&session, None, Default::default()).await {
                 Ok(res) => {
                     info!("RemoteDesktop portal session started: {:?}", res.response());
                 }
@@ -79,27 +84,31 @@ impl WaylandInputInjector {
                         last_y = cur_y;
 
                         // Try absolute pointer motion first, fall back to relative
-                        if proxy.notify_pointer_motion_absolute(&session, 0, cur_x, cur_y).await.is_err() {
-                            let _ = proxy.notify_pointer_motion(&session, dx, dy).await;
+                        if proxy
+                            .notify_pointer_motion_absolute(&session, 0, cur_x, cur_y, Default::default())
+                            .await
+                            .is_err()
+                        {
+                            let _ = proxy.notify_pointer_motion(&session, dx, dy, Default::default()).await;
                         }
                     }
                     InputEvent::MouseButton { button, pressed } => {
                         let btn_code = to_evdev_button(button);
                         let state = if pressed { KeyState::Pressed } else { KeyState::Released };
-                        let _ = proxy.notify_pointer_button(&session, btn_code, state).await;
+                        let _ = proxy.notify_pointer_button(&session, btn_code, state, Default::default()).await;
                     }
                     InputEvent::MouseScroll { delta_x, delta_y } => {
                         // The portal counts in pixels; toolkits use about 15 per wheel notch
                         const PIXELS_PER_UNIT: f64 = 15.0 / 120.0;
                         let dx = scroll::clamp(delta_x) as f64 * PIXELS_PER_UNIT;
                         let dy = scroll::clamp(delta_y) as f64 * PIXELS_PER_UNIT;
-                        let _ = proxy.notify_pointer_axis(&session, dx, dy, false).await;
+                        let _ = proxy.notify_pointer_axis(&session, dx, dy, Default::default()).await;
                     }
                     InputEvent::KeyPress { key, pressed } => {
                         // The portal takes evdev codes, as sent by the viewer
                         let Ok(code) = i32::try_from(key.0) else { continue };
                         let state = if pressed { KeyState::Pressed } else { KeyState::Released };
-                        let _ = proxy.notify_keyboard_keycode(&session, code, state).await;
+                        let _ = proxy.notify_keyboard_keycode(&session, code, state, Default::default()).await;
                     }
                 }
             }
