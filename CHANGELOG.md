@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Several monitors: the viewer chooses which one to see.
 - Keep running in the background with a tray icon, and start with the system.
 - Vietnamese user interface.
+- A dark look, which follows the system unless you choose one.
 - Fit to window, original size and full screen; special key combinations; figures for frame rate, bandwidth and delay.
 - Recent devices, and a notice on the host that shows who is connected and what they may do.
 - Relay for networks that do not allow direct connections. The signaling server hands out short-lived credentials for it.
@@ -23,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- New interface: this device and the other one appear as two screens side by side, language, server and background options moved to Settings, and the app has its own icon.
 - Both devices and the signaling server must run this version; it cannot connect to earlier ones.
 - A still picture is no longer sent again and again, and large files no longer slow down the mouse and keyboard.
 - Files are read and written piece by piece, so their size no longer matters for the memory.
@@ -58,6 +60,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Middle clicks are sent as middle clicks, drags continue outside the picture, and the screen edges can be reached (macOS hosts keep a small margin because of hot corners).
 - The remote picture is no longer cut off in smaller windows, and the FPS display counts frames instead of tiles.
 - Text received on Linux stays in the clipboard.
+- When someone asks to connect, the keyboard focus is on "Decline" and not on a permission.
 
 ## [0.2.0] - 2026-09-27
 

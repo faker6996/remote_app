@@ -39,10 +39,11 @@ const VI = {
   "Connect to another device": "Kết nối tới máy khác",
   "ID of the other device": "ID của máy kia",
   Password: "Mật khẩu",
-  "(leave empty to ask for permission)": "(để trống nếu muốn hỏi người bên kia)",
-  "Connecting to {0}... Cancel": "Đang kết nối tới {0}... Huỷ",
+  "(leave empty to ask for permission)": "(bỏ trống để xin phép)",
+  Connecting: "Đang kết nối",
   Connect: "Kết nối",
   "Recent devices": "Máy gần đây",
+  "Devices that you connect to appear here.": "Những máy bạn đã kết nối sẽ hiện ở đây.",
   Server: "Máy chủ",
   "{0}. Trying again...": "{0}. Đang thử lại...",
   "Both devices need the same server. It introduces them to each other and never sees the screen.":
@@ -62,6 +63,14 @@ const VI = {
   "Open Remote Desktop": "Mở Remote Desktop",
   Quit: "Thoát",
   "Cannot change this setting: {0}": "Không đổi được cài đặt này: {0}",
+
+  // Settings
+  Settings: "Cài đặt",
+  Close: "Đóng",
+  Appearance: "Giao diện",
+  "Like the system": "Theo hệ thống",
+  Light: "Sáng",
+  Dark: "Tối",
 
   // Host session
   "Use your mouse and keyboard": "Dùng chuột và bàn phím của bạn",

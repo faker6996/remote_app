@@ -25,7 +25,7 @@ docker compose up -d --build
 curl https://rd.example.com/health     # ok
 ```
 
-In the app, enter `wss://rd.example.com` under "Server". For installers that use it from the start, set `VITE_SIGNALING_URL` when building.
+In the app, open Settings and enter `wss://rd.example.com` as the server. For installers that use it from the start, set `VITE_SIGNALING_URL` when building.
 
 ## Check the relay
 

@@ -1,4 +1,5 @@
 import { useCallback, useRef, useState } from "react";
+import { IconAlertTriangle, IconArrowDown, IconArrowUp, IconCheck } from "@tabler/icons-react";
 import type { FileProgress } from "../backend";
 import { t } from "../i18n";
 
@@ -24,26 +25,58 @@ export function useNotices() {
 
 export function Notices({ notices, transfers }: { notices: Notice[]; transfers: FileProgress[] }) {
   return (
-    <div className="fixed bottom-5 right-5 z-40 w-80 space-y-2 pointer-events-none text-sm">
-      {transfers.map(({ transfer_id, file_name, percent, is_sender }) => (
-        <div key={transfer_id} className="rounded-xl border border-border bg-card p-4 space-y-2 shadow-lg">
-          <div className="flex justify-between gap-3">
-            <span className="truncate">
-              {is_sender ? t("Sending {0}", file_name) : t("Receiving {0}", file_name)}
-            </span>
-            <span className="tabular-nums">{percent}%</span>
+    <div className="pointer-events-none fixed right-5 bottom-5 z-40 w-88 max-w-[calc(100vw-2.5rem)] space-y-2.5">
+      {transfers.map(({ transfer_id, file_name, percent, is_sender }) => {
+        const clamped = Math.max(0, Math.min(100, percent));
+        return (
+          <div
+            key={transfer_id}
+            className="space-y-2.5 rounded-control bg-card p-3.5 shadow-float animate-enter"
+          >
+            <div className="flex items-center gap-2.5">
+              {is_sender ? (
+                <IconArrowUp className="size-5 shrink-0 text-primary" stroke={1.75} aria-hidden="true" />
+              ) : (
+                <IconArrowDown className="size-5 shrink-0 text-theirs-text" stroke={1.75} aria-hidden="true" />
+              )}
+              <span className="min-w-0 flex-1 truncate font-medium">
+                {is_sender ? t("Sending {0}", file_name) : t("Receiving {0}", file_name)}
+              </span>
+              <span className="shrink-0 text-muted-foreground tabular-nums">{clamped}%</span>
+            </div>
+            <div
+              role="progressbar"
+              aria-valuenow={clamped}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-label={file_name}
+              className="h-1.5 w-full overflow-hidden rounded-full bg-sunken"
+            >
+              <div
+                className={`h-full w-full origin-left rounded-full transition-transform duration-150 ease-out ${
+                  is_sender ? "bg-primary" : "bg-theirs"
+                }`}
+                style={{ transform: `scaleX(${clamped / 100})` }}
+              />
+            </div>
           </div>
-          <progress value={percent} max={100} aria-label={file_name} className="w-full h-1.5 accent-primary" />
-        </div>
-      ))}
+        );
+      })}
       {notices.map(({ id, title, text, isError }) => (
         <div
           key={id}
           role={isError ? "alert" : "status"}
-          className={`rounded-xl border bg-card p-4 shadow-lg ${isError ? "border-destructive" : "border-border"}`}
+          className="flex items-start gap-3 rounded-control bg-card p-3.5 shadow-float animate-enter"
         >
-          <div className={`font-medium ${isError ? "text-destructive" : ""}`}>{title}</div>
-          {text && <div className="text-muted-foreground break-words">{text}</div>}
+          {isError ? (
+            <IconAlertTriangle className="mt-0.5 size-5 shrink-0 text-destructive" stroke={1.75} aria-hidden="true" />
+          ) : (
+            <IconCheck className="mt-0.5 size-5 shrink-0 text-success" stroke={1.75} aria-hidden="true" />
+          )}
+          <div className="min-w-0 flex-1 space-y-0.5">
+            <div className="font-medium">{title}</div>
+            {text && <div className="break-words text-muted-foreground">{text}</div>}
+          </div>
         </div>
       ))}
     </div>

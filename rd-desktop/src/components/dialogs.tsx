@@ -1,8 +1,8 @@
-import { useState } from "react";
-import { IconDownload, IconShieldLock } from "@tabler/icons-react";
+import { useState, type ReactNode } from "react";
+import { IconFile } from "@tabler/icons-react";
 import { api, type FileOffer, type SessionPermissions } from "../backend";
 import { t } from "../i18n";
-import { Button, Dialog } from "./ui";
+import { Button, Code, Dialog, Switch } from "./ui";
 
 const formatBytes = (bytes: number): string => {
   const units = ["B", "KB", "MB", "GB"];
@@ -22,42 +22,50 @@ const PERMISSIONS: [keyof SessionPermissions, Parameters<typeof t>[0]][] = [
   ["audio", "Hear this computer's microphone"],
 ];
 
+function VerificationCode({ code, waiting, children }: { code: string; waiting?: boolean; children: ReactNode }) {
+  return (
+    <div className="space-y-3">
+      <div role={waiting ? "status" : undefined} className="rounded-control bg-theirs-soft px-4 py-4 text-center">
+        <Code value={code} className="text-4xl text-theirs-text" />
+      </div>
+      <p className={waiting ? "flex items-start gap-2.5 text-muted-foreground" : "text-muted-foreground"}>
+        {waiting && <span aria-hidden="true" className="mt-1.5 size-2 shrink-0 rounded-full bg-theirs animate-blink" />}
+        <span>{children}</span>
+      </p>
+    </div>
+  );
+}
+
 /** Host: someone wants to see this screen */
 export function RequestDialog({ code }: { code: string }) {
   // The microphone is off unless the host turns it on for this session
   const [permissions, setPermissions] = useState({ input: true, clipboard: true, files: true, audio: false });
   return (
-    <Dialog title={t("Another device wants to see your screen")} icon={<IconShieldLock className="size-6" />}>
-      <div className="flex items-center gap-4 rounded-xl bg-muted p-4">
-        <span className="text-2xl font-mono font-bold whitespace-nowrap">{code}</span>
-        <p className="text-sm text-muted-foreground">
-          {t(
-            "The other person must see this same code. If theirs differs, someone is intercepting the connection: decline.",
-          )}
-        </p>
-      </div>
+    <Dialog title={t("Another device wants to see your screen")}>
+      <VerificationCode code={code}>
+        {t(
+          "The other person must see this same code. If theirs differs, someone is intercepting the connection: decline.",
+        )}
+      </VerificationCode>
       <fieldset className="space-y-2">
-        <legend className="text-sm font-medium mb-2">{t("Also allow them to")}</legend>
-        {PERMISSIONS.map(([key, label]) => (
-          <label key={key} className="flex items-center gap-3 text-sm cursor-pointer select-none">
-            <input
-              type="checkbox"
-              checked={permissions[key]}
-              onChange={(e) => {
-                const { checked } = e.target;
-                setPermissions((current) => ({ ...current, [key]: checked }));
-              }}
-              className="size-4 accent-primary"
-            />
-            {t(label)}
-          </label>
-        ))}
+        <legend className="font-medium text-muted-foreground">{t("Also allow them to")}</legend>
+        <div className="divide-y divide-border">
+          {PERMISSIONS.map(([key, label]) => (
+            <div key={key} className="py-2.5 first:pt-0 last:pb-0">
+              <Switch
+                checked={permissions[key]}
+                onChange={(checked) => setPermissions((current) => ({ ...current, [key]: checked }))}
+                label={t(label)}
+              />
+            </div>
+          ))}
+        </div>
       </fieldset>
-      <div className="flex gap-3">
-        <Button variant="destructive" className="flex-1" autoFocus onClick={() => api.respondToRequest(false, permissions)}>
+      <div className="grid grid-cols-2 gap-3">
+        <Button variant="secondary" data-autofocus onClick={() => api.respondToRequest(false, permissions)}>
           {t("Decline")}
         </Button>
-        <Button variant="success" className="flex-1" onClick={() => api.respondToRequest(true, permissions)}>
+        <Button variant="primary" onClick={() => api.respondToRequest(true, permissions)}>
           {t("Accept")}
         </Button>
       </div>
@@ -68,12 +76,11 @@ export function RequestDialog({ code }: { code: string }) {
 /** Viewer: the host user is asked right now */
 export function VerificationDialog({ peer, code }: { peer: string; code: string }) {
   return (
-    <Dialog title={t("Waiting for {0} to accept", peer)} icon={<IconShieldLock className="size-6" />}>
-      <p role="status" className="rounded-xl bg-muted p-4 text-center text-4xl font-mono font-bold">
-        {code}
-      </p>
-      <p className="text-sm text-muted-foreground">{t("Ask them to accept only if their screen shows this same code.")}</p>
-      <Button className="w-full" onClick={() => api.stopSession()}>
+    <Dialog title={t("Waiting for {0} to accept", peer)}>
+      <VerificationCode code={code} waiting>
+        {t("Ask them to accept only if their screen shows this same code.")}
+      </VerificationCode>
+      <Button variant="secondary" className="w-full" onClick={() => api.stopSession()}>
         {t("Cancel")}
       </Button>
     </Dialog>
@@ -82,17 +89,20 @@ export function VerificationDialog({ peer, code }: { peer: string; code: string 
 
 export function FileOfferDialog({ offer, onAnswer }: { offer: FileOffer; onAnswer: (accepted: boolean) => void }) {
   return (
-    <Dialog title={t("Receive this file?")} icon={<IconDownload className="size-6" />}>
-      <div className="rounded-xl bg-muted p-4 text-sm">
-        <div className="font-medium break-all">{offer.file_name}</div>
-        <div className="text-muted-foreground">{formatBytes(offer.file_size)}</div>
+    <Dialog title={t("Receive this file?")}>
+      <div className="flex items-start gap-3 rounded-control bg-sunken p-4">
+        <IconFile className="mt-0.5 size-5 shrink-0 text-muted-foreground" stroke={1.75} aria-hidden="true" />
+        <div className="min-w-0">
+          <div className="font-medium wrap-anywhere">{offer.file_name}</div>
+          <div className="text-muted-foreground tabular-nums">{formatBytes(offer.file_size)}</div>
+        </div>
       </div>
-      <p className="text-sm text-muted-foreground">{t("It will be saved in your Downloads folder.")}</p>
-      <div className="flex gap-3">
-        <Button className="flex-1" autoFocus onClick={() => onAnswer(false)}>
+      <p className="text-muted-foreground">{t("It will be saved in your Downloads folder.")}</p>
+      <div className="grid grid-cols-2 gap-3">
+        <Button variant="secondary" data-autofocus onClick={() => onAnswer(false)}>
           {t("Decline")}
         </Button>
-        <Button variant="primary" className="flex-1" onClick={() => onAnswer(true)}>
+        <Button variant="primary" onClick={() => onAnswer(true)}>
           {t("Save file")}
         </Button>
       </div>

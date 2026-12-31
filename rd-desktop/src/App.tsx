@@ -13,7 +13,9 @@ import { HomeScreen } from "./components/HomeScreen";
 import { HostSession } from "./components/HostSession";
 import { Notices, useNotices } from "./components/Notices";
 import { RemoteScreen } from "./components/RemoteScreen";
+import { SettingsDialog } from "./components/SettingsDialog";
 import { defaultLanguage, setLanguage, t, tMessage, type Language } from "./i18n";
+import { useTheme } from "./theme";
 
 const DEFAULT_SERVER = import.meta.env.VITE_SIGNALING_URL ?? "ws://localhost:3030";
 const MAX_RECENT = 5;
@@ -23,6 +25,8 @@ export default function App() {
   const { notices, notify } = useNotices();
   const [language, storeLanguage] = useStored<Language>("language", defaultLanguage);
   setLanguage(language);
+  const [theme, setTheme] = useTheme();
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [serverUrl, setServerUrl] = useStored("server", DEFAULT_SERVER);
   const [sharing, setSharing] = useStored("sharing", true);
   const [keepRunning, setKeepRunning] = useStored("keep-running", false);
@@ -100,7 +104,7 @@ export default function App() {
   if (!ready) return null;
   const inSession = session.state === "active" || session.state === "reconnecting";
   return (
-    <div className="h-screen bg-background text-foreground select-none">
+    <div className="h-screen select-none">
       {inSession && session.role === "viewer" ? (
         <RemoteScreen
           session={session}
@@ -116,16 +120,25 @@ export default function App() {
           host={host}
           passwordEnabled={passwordEnabled}
           onPasswordEnabled={setPasswordEnabled}
-          serverUrl={serverUrl}
-          onServerUrl={setServerUrl}
           sharing={sharing}
           onSharing={setSharing}
-          keepRunning={keepRunning}
-          onKeepRunning={setKeepRunning}
           recentPeers={recentPeers}
           onConnect={connect}
+          onSettings={() => setSettingsOpen(true)}
+        />
+      )}
+      {settingsOpen && !inSession && (
+        <SettingsDialog
+          onClose={() => setSettingsOpen(false)}
           language={language}
           onLanguage={storeLanguage}
+          theme={theme}
+          onTheme={setTheme}
+          keepRunning={keepRunning}
+          onKeepRunning={setKeepRunning}
+          serverUrl={serverUrl}
+          onServerUrl={setServerUrl}
+          serverError={host.error}
         />
       )}
       {session.state === "requested" && <RequestDialog key={session.code} code={session.code} />}
