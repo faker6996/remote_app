@@ -17,7 +17,19 @@ import { SettingsDialog } from "./components/SettingsDialog";
 import { defaultLanguage, setLanguage, t, tMessage, type Language } from "./i18n";
 import { useTheme } from "./theme";
 
-const DEFAULT_SERVER = import.meta.env.VITE_SIGNALING_URL || "ws://localhost:3030";
+const LOCAL_SERVER = "ws://localhost:3030";
+const DEFAULT_SERVER =
+  import.meta.env.VITE_SIGNALING_URL || (import.meta.env.DEV ? LOCAL_SERVER : "wss://bachtv.aistudio.com.vn/rd");
+
+/** Version 0.3.0 stored its default, the local server, as if somebody had chosen it */
+function serverFromOldVersion(): string | null {
+  try {
+    const url = JSON.parse(localStorage.getItem("server") ?? "null");
+    return url === LOCAL_SERVER ? null : url;
+  } catch {
+    return null;
+  }
+}
 const MAX_RECENT = 5;
 
 export default function App() {
@@ -27,7 +39,10 @@ export default function App() {
   setLanguage(language);
   const [theme, setTheme] = useTheme();
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [serverUrl, setServerUrl] = useStored("server", DEFAULT_SERVER);
+  // Null follows the default, which can change with a new version
+  const [chosenServer, setChosenServer] = useStored("chosen-server", serverFromOldVersion());
+  const serverUrl = chosenServer ?? DEFAULT_SERVER;
+  const setServerUrl = (url: string) => setChosenServer(url === DEFAULT_SERVER ? null : url);
   const [sharing, setSharing] = useStored("sharing", true);
   const [keepRunning, setKeepRunning] = useStored("keep-running", false);
   const [recentPeers, setRecentPeers] = useStored<string[]>("recent-peers", []);

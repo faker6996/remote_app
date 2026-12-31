@@ -22,7 +22,7 @@ Everything is under **Settings** of the repository on GitHub.
 | the same | `HOMEBREW_TAP_TOKEN` | A fine-grained token that may write the contents of `faker6996/homebrew-tap` |
 | the same, Variables | `SIGNALING_URL` | The server that new installations use, such as `wss://rd.example.com` |
 
-A part without its secret is skipped with a warning. Add the secret and choose **Re-run all jobs** to complete the release. Without `SIGNALING_URL`, people have to enter a server in the settings of the app.
+A part without its secret is skipped with a warning. Add the secret and choose **Re-run all jobs** to complete the release. Without `SIGNALING_URL`, the app uses the default server in `rd-desktop/src/App.tsx`.
 
 The names are the same as in `record-screen`, and the same key and token work here. To make a new key:
 

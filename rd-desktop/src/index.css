@@ -126,6 +126,10 @@
     outline: 2px solid var(--ring);
     outline-offset: 2px;
   }
+  /* A click on its empty area focuses the dialog itself */
+  dialog:focus-visible {
+    outline: none;
+  }
   dialog::backdrop {
     background: rgb(5 18 20 / 0.55);
   }

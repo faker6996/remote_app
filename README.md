@@ -1,7 +1,7 @@
 <div align="center">
   <img src="rd-desktop/src-tauri/icons/128x128@2x.png" width="96" alt="" />
   <h1>Remote Desktop</h1>
-  <p>See and control another computer, over an encrypted connection and your own server.<br />Free and open source, for Linux, macOS and Windows.</p>
+  <p>See and control another computer, over an encrypted connection.<br />Free and open source, for Linux, macOS and Windows.</p>
 
   <p>
     <a href="https://github.com/faker6996/remote_app/releases/latest"><img src="https://img.shields.io/github/v/release/faker6996/remote_app?label=release&color=0e4a4f" alt="Latest release" /></a>
@@ -11,8 +11,8 @@
 
   <p>
     <a href="#install">Install</a> ·
-    <a href="#set-the-server">Server</a> ·
     <a href="#connect-to-another-computer">Connect</a> ·
+    <a href="#the-server">Server</a> ·
     <a href="#send-a-file">Files</a> ·
     <a href="#security-and-privacy">Security</a> ·
     <a href="#development">Development</a>
@@ -29,7 +29,7 @@
 - **Reach your own computer.** Set a password to connect without anyone at the other end.
 - **Send files and copied text.** In both directions; received files are only saved after a confirmation.
 - **Stay connected.** Sessions come back by themselves after a network failure.
-- **Run your own server.** It introduces the two computers to each other and never sees the screen.
+- **Run your own server, if you like.** It introduces the two computers to each other and never sees the screen.
 - **English and Vietnamese**, with a light and a dark look.
 
 > [!NOTE]
@@ -78,12 +78,6 @@ Download the `*-setup.exe` installer from the [latest release](https://github.co
 
 </details>
 
-## Set the server
-
-The two computers find each other through a small server. There is no public one, so [run your own](docs/deployment.md) with Docker. To try it within your own network, start `cargo run --release -p rd-signaling` in this repository on one computer.
-
-Then open **Settings** in the app on both computers and enter the address, such as `wss://rd.example.com`, or `ws://192.168.1.10:3030` in your own network.
-
 ## Connect to another computer
 
 1. Open the app on both computers. Each one shows its own ID.
@@ -104,6 +98,12 @@ During a session, the bar at the top has these:
 
 The person at the other computer sees all the time who is connected and what they may do, and can end the session with one click.
 
+## The server
+
+The two computers find each other through a small server. The app comes with one, so there is nothing to set up. The author runs it without any guarantee. It cannot help if a network, such as some mobile and company networks, blocks direct connections between the computers.
+
+For your own use, [run your own server](docs/deployment.md) with Docker, including a relay for such networks. Then enter its address, such as `wss://rd.example.com`, under **Settings** on both computers.
+
 ## Send a file
 
 <div align="center">
@@ -114,7 +114,8 @@ Both sides can send files. A file lands in the **Downloads** folder and never re
 
 ## Security and privacy
 
-- Screen, input, clipboard and files travel encrypted between the two computers. If they cannot reach each other directly, the server passes the encrypted data on.
+- Screen, input, clipboard and files travel encrypted between the two computers. If they cannot reach each other directly, a relay on your own server passes the encrypted data on.
+- The server sees the addresses and IDs of the computers and who connects to whom, but not what they do.
 - The 6-digit code reveals whether someone placed themselves between the two computers. Decline if it differs.
 - The access password itself is never sent. The host keeps only a value to check it, in the keychain of the system, and too many wrong attempts lock access for a while.
 - The microphone is off unless the host allows it for the session.

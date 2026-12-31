@@ -1,6 +1,6 @@
 # Project status
 
-Version 0.3.0, in development. Updated on 2026-12-30.
+Version 0.3.1, in development. Updated on 2026-12-31.
 
 The app works from end to end on Linux with X11. Take a published version as an early one: the app has not been tried on real Windows and macOS computers or over the internet, and the installers are not signed.
 
@@ -40,7 +40,7 @@ Windows: capture, monitors, pointer position and pointer shapes were tested unde
 - Signed installers, updates by themselves on Windows, crash reports
 - Resuming interrupted files
 - A hint when the system keychain stays locked at the start: password access is then off until the password is set again
-- A public server; [Deployment](docs/deployment.md) explains how to run one
+- A relay for the server that the app comes with, needed when networks do not allow a direct connection; [Deployment](docs/deployment.md) explains how to run one
 - A legal check of the H.264 patents before selling the app
 
 Details are in the [production plan](docs/PRODUCTION_PLAN.md) (Vietnamese).

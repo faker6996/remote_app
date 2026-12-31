@@ -74,14 +74,11 @@ jobs:
         working-directory: rd-desktop
         shell: bash
         env:
-          # The server that new installations use, such as wss://rd.example.com
+          # The server that new installations use. Empty: the one in rd-desktop/src/App.tsx
           VITE_SIGNALING_URL: ${{ vars.SIGNALING_URL }}
           TARGET: ${{ matrix.target }}
           BUNDLES: ${{ matrix.bundles }}
         run: |
-          if [ -z "$VITE_SIGNALING_URL" ]; then
-            echo "::warning::SIGNALING_URL is not set, so people have to enter a server in the settings of the app"
-          fi
           npx tauri build --bundles "$BUNDLES" ${TARGET:+--target "$TARGET"}
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:

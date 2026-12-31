@@ -57,7 +57,7 @@ export function SettingsDialog({
 
   return (
     <Dialog title={t("Settings")} onClose={onClose} className="w-lg">
-      <div className="max-h-[calc(100vh-13rem)] overflow-y-auto -mx-1 px-1 space-y-5">
+      <div className="max-h-[calc(100vh-13rem)] overflow-y-auto -mx-1 px-1 pb-1 space-y-5">
         <div className="flex flex-wrap gap-4">
           <div className="flex-auto">
             <Choice label={t("Language")} value={language} onChange={onLanguage} options={LANGUAGES} />
