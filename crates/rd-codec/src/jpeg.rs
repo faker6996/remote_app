@@ -1,7 +1,10 @@
-use jpeg_encoder::{ColorType, Encoder};
+use jpeg_encoder::{ColorType, Encoder, SamplingFactor};
 use rd_core::{CodecError, PixelFormat, ScreenFrame};
 
 use crate::Rect;
+
+/// Colours keep their full resolution from this quality on
+const FULL_COLOUR: u8 = 80;
 
 /// Encode the whole frame. `quality` goes from 1 to 100.
 pub fn encode_frame(frame: &ScreenFrame, quality: u8) -> Result<Vec<u8>, CodecError> {
@@ -33,9 +36,10 @@ fn encode(data: &[u8], width: u32, height: u32, format: PixelFormat, quality: u8
         PixelFormat::Rgba => ColorType::Rgba,
     };
     let mut out = Vec::with_capacity(data.len() / 16);
-    Encoder::new(&mut out, quality)
-        .encode(data, width, height, color)
-        .map_err(|e| CodecError::EncodingFailed(e.to_string()))?;
+    let mut encoder = Encoder::new(&mut out, quality);
+    // Half the colour resolution saves a quarter of the data, but blurs coloured text
+    encoder.set_sampling_factor(if quality < FULL_COLOUR { SamplingFactor::F_2_2 } else { SamplingFactor::F_1_1 });
+    encoder.encode(data, width, height, color).map_err(|e| CodecError::EncodingFailed(e.to_string()))?;
     Ok(out)
 }
 

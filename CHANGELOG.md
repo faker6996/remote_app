@@ -5,6 +5,27 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-31
+
+### Added
+
+- Buttons for the monitors of the other computer, in the bar at the top of a session.
+- In full screen, the bar hides by itself, so the picture can use every pixel of the screen.
+- The host sees how long a session has been running.
+
+### Changed
+
+- Sharper picture: small changes, and everything that stands still, are sent in full colour and high quality. Video compression is only used while much of the screen moves. The quality "Faster" works as before.
+- A picture that is made smaller to fit the window stays readable.
+- New interface with a side bar for Connect, Access and Settings.
+
+### Fixed
+
+- The choice of monitors did not appear, because the list arrived before the window was ready for it. The shape of the remote pointer could be lost in the same way.
+- On Linux computers with an NVIDIA card, the picture fell back to strongly compressed images.
+
+This version also works together with 0.3.1. The sharper picture needs 0.4.0 on both computers.
+
 ## [0.3.1] - 2026-12-31
 
 ### Changed

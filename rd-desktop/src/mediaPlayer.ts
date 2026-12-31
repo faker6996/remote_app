@@ -94,9 +94,16 @@ export class MediaPlayer {
   /** Chunks fed since the last decoded picture, and when the first of them was */
   private waiting = 0;
   private waitingSince = 0;
+  /** Chunks whose pictures have not come out of the decoder yet */
+  private decoding = 0;
+  private onDecoded: (() => void) | null = null;
 
   /** `onH264Failed` is called once when this computer cannot decode the stream. */
-  constructor(private canvas: HTMLCanvasElement, private onH264Failed: (reason: string) => void) {}
+  constructor(
+    private canvas: HTMLCanvasElement,
+    private onDraw: () => void,
+    private onH264Failed: (reason: string) => void,
+  ) {}
 
   /** Fetch and play everything until `signal` is aborted */
   async run(signal: AbortSignal) {
@@ -137,6 +144,8 @@ export class MediaPlayer {
         const picture = await pictures[i];
         if (!picture) continue;
         const [sequence, x, y, width, height] = values;
+        // A video picture from before must not cover this tile
+        if (!full) await this.decoded();
         if (!signal.aborted) {
           // A late H.264 picture must not cover this one
           if (full) this.closeDecoder();
@@ -154,12 +163,27 @@ export class MediaPlayer {
     }
   }
 
+  /** Resolves once the decoder has returned everything. Some keep the last picture back, so not for long. */
+  private async decoded() {
+    if (!this.decoder || this.decoding <= 0) return;
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, 100);
+      this.onDecoded = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+    });
+    this.onDecoded = null;
+    this.decoding = 0;
+  }
+
   private draw(picture: CanvasImageSource, x: number, y: number, size: { width: number; height: number } | null) {
     if (size && (this.canvas.width !== size.width || this.canvas.height !== size.height)) {
       this.canvas.width = size.width;
       this.canvas.height = size.height;
     }
     this.canvas.getContext("2d", { alpha: false })?.drawImage(picture, x, y);
+    this.onDraw();
   }
 
   private decode(data: Uint8Array<ArrayBuffer>, isKey: boolean) {
@@ -187,6 +211,7 @@ export class MediaPlayer {
       this.decoder.decode(
         new webCodecs.EncodedVideoChunk({ type: isKey ? "key" : "delta", timestamp: now * 1000, data })
       );
+      this.decoding += 1;
     } catch (error) {
       this.handleError(error);
     }
@@ -202,6 +227,8 @@ export class MediaPlayer {
         if (decoder === this.decoder) {
           this.draw(frame, 0, 0, { width: frame.displayWidth, height: frame.displayHeight });
           this.frames += 1;
+          this.decoding -= 1;
+          if (this.decoding <= 0) this.onDecoded?.();
         }
         frame.close();
       },
@@ -218,6 +245,8 @@ export class MediaPlayer {
     const decoder = this.decoder;
     this.decoder = null;
     this.waiting = 0;
+    this.decoding = 0;
+    this.onDecoded?.();
     if (decoder && decoder.state !== "closed") decoder.close();
   }
 

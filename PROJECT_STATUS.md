@@ -1,12 +1,12 @@
 # Project status
 
-Version 0.3.1, in development. Updated on 2026-12-31.
+Version 0.4.0, in development. Updated on 2026-12-31.
 
-The app works from end to end on Linux with X11. Take a published version as an early one: the app has not been tried on real Windows and macOS computers or over the internet, and the installers are not signed.
+The app works from end to end on Linux with X11, and has been used between two real Linux computers in one company network (0.3.1). Take a published version as an early one: the app has not been tried on real Windows and macOS computers or between different networks, and the installers are not signed.
 
 ## Tested
 
-On one computer (i5-11400, Linux) with virtual X11 screens, release build:
+On one computer (i5-11400, Linux) with virtual X11 screens, release build. The figures for CPU, memory, time and the relay were measured with 0.3:
 
 | | Result |
 |---|---|
@@ -22,21 +22,33 @@ On one computer (i5-11400, Linux) with virtual X11 screens, release build:
 | Host frozen for 12 s | The session continues by itself |
 | Signaling server with 5,000 devices | 65 MB of memory, 1.4% of a core, 7 ms for an offer and its answer (99th percentile) |
 
+With 0.4.0, in the same way:
+
+| | Result |
+|---|---|
+| Still picture in full screen, quality "Balanced" | The same as the original at JPEG quality 90 with full colour, also after scrolling and after a film |
+| Text that scrolls at 30 FPS | 2.4 Mbit/s |
+| WebView of the viewer meanwhile, picture made smaller to fit the window | 49% of a core (45% with 0.3.1) |
+| Two monitors | Switching works, the pointer lands exactly on both |
+| NVIDIA decoder installed | The app uses another decoder and keeps H.264 |
+| 0.3.1 with 0.4.0 | Works in both directions |
+
 Also tried by hand: connecting with code and with password, wrong password, unknown ID, busy host, clipboard in both directions, remote pointer, both languages, running in the background, starting hidden.
 
 Windows: capture, monitors, pointer position and pointer shapes were tested under Wine.
 
 ## Not tested
 
-- Windows and macOS on real computers. The macOS code has not even been compiled since the last changes.
+- Windows and macOS on real computers. Both are compiled for each release.
 - Wayland on a real desktop
-- Different networks and the internet, packet loss
+- Different networks, mobile networks, packet loss
 - Days of continuous use
 
 ## Missing
 
 - Hardware video encoding, needed for the CPU goal at 1080p
 - Sound of the system (only the microphone can be shared)
+- Homebrew: the release is prepared for it, but the tap has no access token yet
 - Signed installers, updates by themselves on Windows, crash reports
 - Resuming interrupted files
 - A hint when the system keychain stays locked at the start: password access is then off until the password is set again

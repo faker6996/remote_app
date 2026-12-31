@@ -41,6 +41,7 @@ The app is a Cargo workspace of its own with its own `Cargo.lock`, so that the s
 | `session.rs` | What both sides do: heartbeat, clipboard, files |
 | `auth.rs` | Password login, verification code, resuming, key storage |
 | `video.rs` | Thread that captures, compresses and sends the screen |
+| `sharpen.rs` | Decides which parts of the picture are sent sharp instead of as video |
 | `media.rs` | Queue of video and audio between the network and the WebView |
 | `input.rs` | Input in both directions, releases keys that stay pressed |
 | `files.rs` | File transfers |
@@ -60,11 +61,16 @@ The video thread of the host repeats this up to 30 times a second:
 1. Wait if the previous picture is still in the send queue. Pictures are never queued up, so a slow network lowers the frame rate and not the response time.
 2. Capture into a buffer that is reused.
 3. Find the changed areas. If nothing changed, send nothing; after a while look only 10 times a second. Input from the viewer brings the full rate back at once.
-4. Compress as H.264, or only the changed areas as JPEG if the viewer cannot decode H.264.
+4. Compress. `sharpen.rs` chooses how:
+   - Few changed areas, such as typing: as JPEG with full colour, right away sharp.
+   - Many: as H.264, which stores colours at half the resolution. Once the picture has been calm for a few frames, all areas that are still soft follow as JPEG, spread over several frames.
+   - With the quality "Faster", H.264 only. If the viewer cannot decode H.264, JPEG only.
 
 The bitrate follows how fast the send queue empties. Key frames are only sent when a stream starts or the viewer asks for one.
 
-The viewer passes the data to the WebView in binary form. WebCodecs decodes it, a canvas shows it. If decoding fails or shows nothing, the viewer asks for JPEG.
+The viewer passes the data to the WebView in binary form. WebCodecs decodes it, a canvas shows it. JPEG areas are drawn over it, after the video that was sent before them. If the picture has to be made smaller, `smoothView.ts` shows a copy that is scaled without dropping pixels; at full size every pixel is shown as it is. If decoding fails or shows nothing, the viewer asks for JPEG. On Linux the app tells GStreamer to avoid the NVIDIA decoder, which refuses the stream inside WebKit.
+
+The host sends the list of its monitors and the shape of the pointer once. `app.rs` keeps them, because they can arrive before the user interface listens.
 
 The mouse pointer is sent separately where the system captures the screen without it (X11, Windows). The viewer uses the shape for its own pointer, so moving it has no delay.
 

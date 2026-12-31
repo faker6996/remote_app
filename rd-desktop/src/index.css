@@ -2,108 +2,130 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 /*
- * Two colours carry a meaning everywhere in the app:
- *   mine    this device
- *   theirs  the other device, and whatever comes from it
+ * Neutral surfaces, so that two colours can carry a meaning everywhere in the app:
+ *   primary  what the user can do next
+ *   theirs   another device is involved right now
  */
 :root {
-  --background: #e8efef;
-  --foreground: #10282b;
+  --background: #ffffff;
+  --sidebar: #f4f5f7;
+  --foreground: #15171c;
   --card: #ffffff;
-  --sunken: #f1f6f6; /* Fields and groups inside a card */
-  --muted-foreground: #4b6467;
-  --border: rgb(16 40 43 / 0.14);
+  --control: #ffffff;
+  --control-hover: #f4f5f7;
+  --soft: rgb(19 23 33 / 0.035); /* A quiet area on the background */
+  --strong: rgb(19 23 33 / 0.075); /* Hovered or selected */
+  --secondary-foreground: #3e424c;
+  --muted-foreground: #5d626e;
+  --border: rgb(19 23 33 / 0.11);
+  --border-strong: rgb(19 23 33 / 0.2);
+  --segment: #ffffff;
+  --switch-off: #a5aab5;
 
-  --primary: #0e4a4f;
+  --primary: #0b6b70;
+  --primary-hover: #095a5e;
   --primary-foreground: #ffffff;
   --ring: #0e7c84;
 
-  --mine: #0e4a4f;
-  --mine-foreground: #e6fbf7;
-  --mine-soft: #cfe3e3;
-  --theirs: #ff8a4c;
-  --theirs-foreground: #351302;
-  --theirs-soft: #ffe6d8;
-  --theirs-text: #a83c06;
+  --theirs: #f0702b;
+  --theirs-soft: rgb(240 112 43 / 0.13);
+  --theirs-text: #a63d05;
 
-  --success: #1a7554;
-  --warning: #8a5a00;
-  --destructive: #bb2237;
-  --destructive-foreground: #ffffff;
+  --success: #0b7a4f;
+  --warning: #925206;
+  --destructive: #c4252b;
 
-  --shadow-float: 0 1px 2px rgb(16 40 43 / 0.08), 0 12px 32px -8px rgb(16 40 43 / 0.28);
+  --shadow-float: 0 10px 28px rgb(19 23 33 / 0.15);
+  --shadow-segment: 0 1px 2px rgb(19 23 33 / 0.18);
   color-scheme: light;
 }
 
+/* Also the bar over the remote screen, whatever the look of the app */
 .dark {
-  --background: #0b1719;
-  --foreground: #e4f1f0;
-  --card: #13272a;
-  --sunken: #0e1e21;
-  --muted-foreground: #97b0b2;
-  --border: rgb(228 241 240 / 0.14);
+  --background: #131417;
+  --sidebar: #0d0e10;
+  --foreground: #f1f2f4;
+  --card: #191a1e;
+  --control: #222429;
+  --control-hover: #2a2c32;
+  --soft: rgb(255 255 255 / 0.04);
+  --strong: rgb(255 255 255 / 0.08);
+  --secondary-foreground: #bfc3cb;
+  --muted-foreground: #979ca7;
+  --border: rgb(255 255 255 / 0.09);
+  --border-strong: rgb(255 255 255 / 0.17);
+  --segment: #3a3d45;
+  --switch-off: #5a5e69;
 
-  --primary: #7fd9d3;
+  --primary: #5fd0c8;
+  --primary-hover: #7bdbd4;
   --primary-foreground: #06292b;
-  --ring: #7fd9d3;
+  --ring: #5fd0c8;
 
-  --mine: #14595f;
-  --mine-foreground: #e6fbf7;
-  --mine-soft: #1b3c40;
   --theirs: #ff8a4c;
-  --theirs-foreground: #351302;
-  --theirs-soft: #40230f;
-  --theirs-text: #ffb48e;
+  --theirs-soft: rgb(255 138 76 / 0.17);
+  --theirs-text: #ffa877;
 
-  --success: #6fd3a8;
-  --warning: #f2c265;
-  --destructive: #ff8b95;
-  --destructive-foreground: #3a0510;
+  --success: #3fcf8e;
+  --warning: #f2b53c;
+  --destructive: #ff7b7f;
 
-  --shadow-float: 0 1px 2px rgb(0 0 0 / 0.4), 0 16px 40px -8px rgb(0 0 0 / 0.7);
+  --shadow-float: 0 12px 32px rgb(0 0 0 / 0.46);
+  --shadow-segment: 0 1px 2px rgb(0 0 0 / 0.3);
   color-scheme: dark;
 }
 
 @theme inline {
   --color-background: var(--background);
+  --color-sidebar: var(--sidebar);
   --color-foreground: var(--foreground);
   --color-card: var(--card);
-  --color-sunken: var(--sunken);
+  --color-control: var(--control);
+  --color-control-hover: var(--control-hover);
+  --color-soft: var(--soft);
+  --color-strong: var(--strong);
+  --color-secondary-foreground: var(--secondary-foreground);
   --color-muted-foreground: var(--muted-foreground);
   --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
+  --color-segment: var(--segment);
+  --color-switch-off: var(--switch-off);
   --color-primary: var(--primary);
+  --color-primary-hover: var(--primary-hover);
   --color-primary-foreground: var(--primary-foreground);
   --color-ring: var(--ring);
-  --color-mine: var(--mine);
-  --color-mine-foreground: var(--mine-foreground);
-  --color-mine-soft: var(--mine-soft);
   --color-theirs: var(--theirs);
-  --color-theirs-foreground: var(--theirs-foreground);
   --color-theirs-soft: var(--theirs-soft);
   --color-theirs-text: var(--theirs-text);
   --color-success: var(--success);
   --color-warning: var(--warning);
   --color-destructive: var(--destructive);
-  --color-destructive-foreground: var(--destructive-foreground);
   --shadow-float: var(--shadow-float);
+  --shadow-segment: var(--shadow-segment);
 
-  --font-sans: "Be Vietnam Pro", system-ui, sans-serif;
-  /* Only for IDs, codes and addresses */
-  --font-mono: "Martian Mono Variable", ui-monospace, monospace;
+  --font-sans: "IBM Plex Sans Variable", system-ui, sans-serif;
 
-  /* A screen, a control inside it, something inside a control */
-  --radius-screen: 1.25rem;
-  --radius-control: 0.625rem;
+  /* A dialog, a card, a control, something inside a control */
+  --radius-dialog: 0.875rem;
+  --radius-card: 0.75rem;
+  --radius-control: 0.5rem;
   --radius-inner: 0.4375rem;
 
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --animate-enter: enter 180ms var(--ease-out);
+  --animate-page: page 200ms var(--ease-out);
   --animate-blink: blink 1.4s ease-in-out infinite;
 
   @keyframes enter {
     from {
       opacity: 0;
       transform: translateY(6px) scale(0.98);
+    }
+  }
+  @keyframes page {
+    from {
+      opacity: 0;
+      transform: translateY(4px);
     }
   }
   @keyframes blink {
@@ -115,12 +137,14 @@
 
 @layer base {
   body {
-    @apply bg-background text-foreground font-sans text-sm antialiased;
+    @apply bg-background text-foreground font-sans text-[0.9rem] leading-normal antialiased;
+    font-weight: 450;
   }
-  button,
-  summary,
-  select {
+  button {
     cursor: pointer;
+  }
+  ::selection {
+    background: color-mix(in srgb, var(--primary) 24%, transparent);
   }
   :focus-visible {
     outline: 2px solid var(--ring);
@@ -131,7 +155,7 @@
     outline: none;
   }
   dialog::backdrop {
-    background: rgb(5 18 20 / 0.55);
+    background: rgb(10 11 14 / 0.5);
   }
   @media (prefers-reduced-motion: reduce) {
     *,

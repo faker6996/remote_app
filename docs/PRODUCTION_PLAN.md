@@ -127,7 +127,7 @@ Thứ tự phụ thuộc: `0 → 1 → 2 → 3 → 4`. Giai đoạn 5, 6, 7 ch�
 - [x] **4.5** Chạy capture và encode trên thread riêng, không chặn Tokio.
 - [ ] **4.6** Encoder phần cứng, tự lùi về phần mềm: Media Foundation (Windows), VideoToolbox (macOS), VA-API (Linux). **Ghi chú:** chưa làm.
 - [x] **4.7** Gửi khung hình lên giao diện bằng Tauri Channel dạng nhị phân, bỏ base64 trong JSON (base64 làm dữ liệu phình khoảng 33%).
-- [x] **4.8** Codec khai báo theo SPS thực tế. Không có `VideoDecoder`, giải mã lỗi hoặc không ra hình thì tự chuyển JPEG và báo cho người dùng. Đã gặp trên Linux có card NVIDIA (thử trong Xvfb): GStreamer chọn `nvh264dec` và từ chối luồng. Việc còn lại: tìm cách để máy đó vẫn dùng được H.264.
+- [x] **4.8** Codec khai báo theo SPS thực tế. Không có `VideoDecoder`, giải mã lỗi hoặc không ra hình thì tự chuyển JPEG và báo cho người dùng. Đã gặp trên Linux có card NVIDIA (thử trong Xvfb): GStreamer chọn `nvh264dec` và từ chối luồng. Đã xử lý ở 0.4.0: ứng dụng tránh bộ giải mã NVIDIA nên máy đó vẫn dùng H.264.
 
 **RAM**
 - [x] **4.9** Bể đệm cố định 3 khung, dùng lại thay vì cấp phát mỗi khung (một khung BGRA 1080p là 8,3 MB, 4K là 33 MB).

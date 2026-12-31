@@ -1,7 +1,8 @@
-import { IconCheck, IconEye, IconFileUpload, IconMinus, IconPhoneOff } from "@tabler/icons-react";
+import { useEffect, useState } from "react";
+import { IconCheck, IconFileUpload, IconMinus } from "@tabler/icons-react";
 import { api, type LinkStatus, type SessionPermissions, type SessionStatus } from "../backend";
 import { t } from "../i18n";
-import { Button, Code } from "./ui";
+import { Badge, Button, Callout, Page, Panel, Row, Rows } from "./ui";
 
 const LABELS: [keyof SessionPermissions, Parameters<typeof t>[0]][] = [
   ["input", "Use your mouse and keyboard"],
@@ -22,65 +23,72 @@ export function HostSession({
 }) {
   const active = session.state === "active";
   return (
-    <main className="flex h-full items-center justify-center overflow-y-auto p-6">
-      <section className="w-lg max-w-full overflow-hidden rounded-screen bg-card">
-        <header className={`p-6 ${active ? "bg-theirs text-theirs-foreground" : "bg-sunken text-muted-foreground"}`}>
-          <div className="flex items-start gap-3">
-            <IconEye className="mt-1 size-5 shrink-0" stroke={1.75} aria-hidden="true" />
-            <div className="min-w-0 space-y-1">
-              <h1 className="text-xl font-semibold text-balance">
-                {active ? t("Someone else sees your screen") : t("The other device lost the connection")}
-              </h1>
-              <Code value={session.peer} className="block" />
-            </div>
-          </div>
-        </header>
-        <div className="space-y-5 p-6">
-          {active ? (
-            <>
-              <ul className="divide-y divide-border">
-                {LABELS.map(([key, label]) => {
-                  const allowed = session.permissions[key];
-                  return (
-                    <li key={key} className="flex items-center gap-3 py-2.5 first:pt-0 last:pb-0">
-                      {allowed ? (
-                        <IconCheck className="size-5 shrink-0 text-success" stroke={1.75} aria-hidden="true" />
-                      ) : (
-                        <IconMinus className="size-5 shrink-0 text-muted-foreground" stroke={1.75} aria-hidden="true" />
-                      )}
-                      <span className="min-w-0 flex-1">{t(label)}</span>
-                      <span className={`shrink-0 ${allowed ? "font-medium" : "text-muted-foreground"}`}>
-                        {allowed ? t("Allowed") : t("Not allowed")}
-                      </span>
-                    </li>
-                  );
-                })}
-              </ul>
-              {link?.unstable && (
-                <p role="status" className="font-medium text-warning">
-                  {t("The connection is unstable")}
-                </p>
-              )}
-            </>
-          ) : (
-            <p role="status" className="text-muted-foreground">
-              {t("Waiting up to one minute for them to come back. They cannot see or control anything now.")}
-            </p>
-          )}
-          <div className="flex gap-3">
-            <Button variant="danger" className="flex-1" onClick={() => api.stopSession()}>
-              <IconPhoneOff className="size-4" stroke={1.75} aria-hidden="true" />
-              {t("End session")}
-            </Button>
-            {active && session.permissions.files && (
-              <Button variant="secondary" onClick={onSendFile}>
-                <IconFileUpload className="size-4" stroke={1.75} aria-hidden="true" />
-                {t("Send a file")}
-              </Button>
-            )}
-          </div>
-        </div>
-      </section>
-    </main>
+    <Page
+      title={active ? t("Someone else sees your screen") : t("The other device lost the connection")}
+      description={
+        active
+          ? t("You can end the session at any time.")
+          : t("Waiting up to one minute for them to come back. They cannot see or control anything now.")
+      }
+      badge={active ? <Badge tone="live">{t("In session")}</Badge> : <Badge tone="waiting">{t("Waiting")}</Badge>}
+    >
+      <Panel>
+        <Elapsed />
+        <span className="text-sm text-muted-foreground">{t("Time in this session")}</span>
+      </Panel>
+      {link?.unstable && active && <Callout tone="warning">{t("The connection is unstable")}</Callout>}
+      {active && (
+        <Rows label={t("What they may do")}>
+          {LABELS.map(([key, label]) => {
+            const allowed = session.permissions[key];
+            return (
+              <Row key={key} wide label={t(label)}>
+                <span
+                  className={`flex items-center gap-1.5 pr-1 text-sm ${
+                    allowed ? "font-[540] text-success" : "text-muted-foreground"
+                  }`}
+                >
+                  {allowed ? (
+                    <IconCheck className="size-4" stroke={2} aria-hidden="true" />
+                  ) : (
+                    <IconMinus className="size-4" stroke={2} aria-hidden="true" />
+                  )}
+                  {allowed ? t("Allowed") : t("Not allowed")}
+                </span>
+              </Row>
+            );
+          })}
+        </Rows>
+      )}
+      <div className="flex gap-3">
+        <Button variant="danger" size="lg" className="flex-1" onClick={() => api.stopSession()}>
+          <span aria-hidden="true" className="size-3 rounded-[3px] bg-current" />
+          {t("End session")}
+        </Button>
+        {active && session.permissions.files && (
+          <Button size="lg" onClick={onSendFile}>
+            <IconFileUpload className="size-4.5" stroke={1.75} aria-hidden="true" />
+            {t("Send a file")}
+          </Button>
+        )}
+      </div>
+    </Page>
+  );
+}
+
+/** Time since the session started */
+function Elapsed() {
+  const [started] = useState(() => Date.now());
+  const [now, setNow] = useState(started);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  const seconds = Math.max(0, Math.floor((now - started) / 1000));
+  const parts = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60];
+  return (
+    <span className="text-[3.5rem] leading-[1.12] font-[480] tracking-[-0.02em] tabular-nums">
+      {parts.map((part) => String(part).padStart(2, "0")).join(":")}
+    </span>
   );
 }

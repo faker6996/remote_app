@@ -10,7 +10,7 @@ use tauri_plugin_dialog::DialogExt;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
-use crate::app::{App, HostStatus, SessionStatus, Unattended};
+use crate::app::{App, HostStatus, RemoteScreen, SessionStatus, Unattended};
 use crate::auth::{self, lock, PasswordVerifier};
 use crate::{files, host, session, viewer};
 
@@ -155,6 +155,12 @@ pub async fn set_stream_quality(quality: StreamQuality, app: State<'_, App>) -> 
         Ok(session) => session.send(ProtocolMessage::SetQuality { quality }).await,
         Err(_) => Ok(()),
     }
+}
+
+/// Monitors and pointer of the host, as far as they are known
+#[tauri::command]
+pub fn get_remote_screen(app: State<App>) -> RemoteScreen {
+    lock(&app.remote_screen).clone()
 }
 
 /// Show another monitor of the host

@@ -13,7 +13,9 @@ import { HomeScreen } from "./components/HomeScreen";
 import { HostSession } from "./components/HostSession";
 import { Notices, useNotices } from "./components/Notices";
 import { RemoteScreen } from "./components/RemoteScreen";
-import { SettingsDialog } from "./components/SettingsDialog";
+import { AccessPage } from "./components/AccessPage";
+import { SettingsPage } from "./components/SettingsPage";
+import { Shell, type PageName } from "./components/Shell";
 import { defaultLanguage, setLanguage, t, tMessage, type Language } from "./i18n";
 import { useTheme } from "./theme";
 
@@ -38,7 +40,7 @@ export default function App() {
   const [language, storeLanguage] = useStored<Language>("language", defaultLanguage);
   setLanguage(language);
   const [theme, setTheme] = useTheme();
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [page, setPage] = useState<PageName>("connect");
   // Null follows the default, which can change with a new version
   const [chosenServer, setChosenServer] = useStored("chosen-server", serverFromOldVersion());
   const serverUrl = chosenServer ?? DEFAULT_SERVER;
@@ -118,6 +120,8 @@ export default function App() {
 
   if (!ready) return null;
   const inSession = session.state === "active" || session.state === "reconnecting";
+  // Someone at the door does not close the page behind the question
+  const busy = inSession || session.state === "connecting" || session.state === "verifying";
   return (
     <div className="h-screen select-none">
       {inSession && session.role === "viewer" ? (
@@ -127,34 +131,40 @@ export default function App() {
           onSendFile={sendFile}
           onNotice={(text) => notify({ title: t("Switched to JPEG video"), text }, 8)}
         />
-      ) : inSession ? (
-        <HostSession session={session} link={link} onSendFile={sendFile} />
       ) : (
-        <HomeScreen
-          session={session}
-          host={host}
-          passwordEnabled={passwordEnabled}
-          onPasswordEnabled={setPasswordEnabled}
-          sharing={sharing}
-          onSharing={setSharing}
-          recentPeers={recentPeers}
-          onConnect={connect}
-          onSettings={() => setSettingsOpen(true)}
-        />
-      )}
-      {settingsOpen && !inSession && (
-        <SettingsDialog
-          onClose={() => setSettingsOpen(false)}
-          language={language}
-          onLanguage={storeLanguage}
-          theme={theme}
-          onTheme={setTheme}
-          keepRunning={keepRunning}
-          onKeepRunning={setKeepRunning}
-          serverUrl={serverUrl}
-          onServerUrl={setServerUrl}
-          serverError={host.error}
-        />
+        <Shell page={busy ? "connect" : page} onPage={setPage} live={busy} locked={busy}>
+          {inSession ? (
+            <HostSession session={session} link={link} onSendFile={sendFile} />
+          ) : page === "connect" || busy ? (
+            <HomeScreen
+              session={session}
+              host={host}
+              sharing={sharing}
+              recentPeers={recentPeers}
+              onForget={(peer) => setRecentPeers((peers) => peers.filter((p) => p !== peer))}
+              onConnect={connect}
+            />
+          ) : page === "access" ? (
+            <AccessPage
+              sharing={sharing}
+              onSharing={setSharing}
+              passwordEnabled={passwordEnabled}
+              onPasswordEnabled={setPasswordEnabled}
+            />
+          ) : (
+            <SettingsPage
+              language={language}
+              onLanguage={storeLanguage}
+              theme={theme}
+              onTheme={setTheme}
+              keepRunning={keepRunning}
+              onKeepRunning={setKeepRunning}
+              serverUrl={serverUrl}
+              onServerUrl={setServerUrl}
+              serverError={host.error}
+            />
+          )}
+        </Shell>
       )}
       {session.state === "requested" && <RequestDialog key={session.code} code={session.code} />}
       {session.state === "verifying" && <VerificationDialog peer={session.peer} code={session.code} />}

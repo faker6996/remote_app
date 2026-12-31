@@ -12,7 +12,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
-use crate::app::{App, Role, SessionStatus, Slot};
+use crate::app::{App, DisplayList, RemoteScreen, Role, SessionStatus, Slot};
 use crate::auth::{self, lock, Admission, Credentials};
 use crate::host::{random_peer_id, RESUME_TIMEOUT};
 use crate::session::{self, End, Session, Tasks};
@@ -45,6 +45,7 @@ pub async fn run(app: App, slot: Slot, signaling_url: String, peer: String, pass
         let (transport, Admission { permissions, resume_key }) = connection;
         let session = Session::new(transport, permissions);
         app.media.clear();
+        *lock(&app.remote_screen) = RemoteScreen::default();
         slot.activate(session.clone(), Role::Viewer);
         match run_session(&app, &session, &slot.cancel).await {
             End::Local | End::Replaced(_) => break None,
@@ -180,9 +181,16 @@ async fn handle_control(app: App, mut control: mpsc::Receiver<ProtocolMessage>) 
     while let Some(message) = control.recv().await {
         match message {
             ProtocolMessage::DisplayList { displays, selected } => {
-                app.emit("display_list", json!({ "displays": displays, "selected": selected }));
+                let sizes: Vec<_> = displays.iter().map(|d| format!("{}x{}", d.width, d.height)).collect();
+                info!("Monitors of the other device: {}", sizes.join(", "));
+                let list = DisplayList { displays, selected };
+                lock(&app.remote_screen).displays = Some(list.clone());
+                app.emit("display_list", list);
             }
-            ProtocolMessage::CursorShape(shape) if shape.is_valid() => app.emit("cursor_shape", shape),
+            ProtocolMessage::CursorShape(shape) if shape.is_valid() => {
+                lock(&app.remote_screen).cursor = Some(shape.clone());
+                app.emit("cursor_shape", shape);
+            }
             ProtocolMessage::CursorPosition { x, y } => app.emit("cursor_position", json!({ "x": x, "y": y })),
             _ => {}
         }

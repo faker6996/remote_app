@@ -31,7 +31,7 @@ export function Notices({ notices, transfers }: { notices: Notice[]; transfers: 
         return (
           <div
             key={transfer_id}
-            className="space-y-2.5 rounded-control bg-card p-3.5 shadow-float animate-enter"
+            className="space-y-2.5 rounded-card border border-border-strong bg-card p-3.5 shadow-float animate-enter"
           >
             <div className="flex items-center gap-2.5">
               {is_sender ? (
@@ -39,7 +39,7 @@ export function Notices({ notices, transfers }: { notices: Notice[]; transfers: 
               ) : (
                 <IconArrowDown className="size-5 shrink-0 text-theirs-text" stroke={1.75} aria-hidden="true" />
               )}
-              <span className="min-w-0 flex-1 truncate font-medium">
+              <span className="min-w-0 flex-1 truncate font-[560]">
                 {is_sender ? t("Sending {0}", file_name) : t("Receiving {0}", file_name)}
               </span>
               <span className="shrink-0 text-muted-foreground tabular-nums">{clamped}%</span>
@@ -50,7 +50,7 @@ export function Notices({ notices, transfers }: { notices: Notice[]; transfers: 
               aria-valuemin={0}
               aria-valuemax={100}
               aria-label={file_name}
-              className="h-1.5 w-full overflow-hidden rounded-full bg-sunken"
+              className="h-1.5 w-full overflow-hidden rounded-full bg-strong"
             >
               <div
                 className={`h-full w-full origin-left rounded-full transition-transform duration-150 ease-out ${
@@ -66,7 +66,7 @@ export function Notices({ notices, transfers }: { notices: Notice[]; transfers: 
         <div
           key={id}
           role={isError ? "alert" : "status"}
-          className="flex items-start gap-3 rounded-control bg-card p-3.5 shadow-float animate-enter"
+          className="flex items-start gap-3 rounded-card border border-border-strong bg-card p-3.5 shadow-float animate-enter"
         >
           {isError ? (
             <IconAlertTriangle className="mt-0.5 size-5 shrink-0 text-destructive" stroke={1.75} aria-hidden="true" />
@@ -74,7 +74,7 @@ export function Notices({ notices, transfers }: { notices: Notice[]; transfers: 
             <IconCheck className="mt-0.5 size-5 shrink-0 text-success" stroke={1.75} aria-hidden="true" />
           )}
           <div className="min-w-0 flex-1 space-y-0.5">
-            <div className="font-medium">{title}</div>
+            <div className="font-[560]">{title}</div>
             {text && <div className="break-words text-muted-foreground">{text}</div>}
           </div>
         </div>

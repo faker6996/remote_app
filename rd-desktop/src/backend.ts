@@ -39,6 +39,14 @@ export interface DisplayInfo {
   name: string;
   width: number;
   height: number;
+  /** Position among the monitors */
+  x: number;
+  y: number;
+}
+
+export interface DisplayList {
+  displays: DisplayInfo[];
+  selected: number;
 }
 
 /** The remote mouse pointer. `rgba` is empty while it is hidden. */
@@ -76,6 +84,8 @@ export const api = {
   setCodec: (codec: VideoCodec) => invoke("set_video_codec", { codec }),
   setQuality: (quality: StreamQuality) => invoke("set_stream_quality", { quality }),
   selectDisplay: (displayId: number) => invoke("select_display", { displayId }),
+  /** What was reported by `display_list` and `cursor_shape` before anyone listened */
+  getRemoteScreen: () => invoke<{ displays: DisplayList | null; cursor: CursorShape | null }>("get_remote_screen"),
   setAudioMuted: (muted: boolean) => invoke("set_audio_muted", { muted }),
   /** Resolves to false if the user picked no file */
   sendFile: () => invoke<boolean>("send_file"),
@@ -88,13 +98,19 @@ export const api = {
   openAccessibilitySettings: () => invoke("open_accessibility_settings"),
 };
 
-/** Calls `handler`, always its latest version, for each backend event of this name */
-export function useBackendEvent<T>(name: string, handler: (payload: T) => void) {
-  const latest = useRef(handler);
-  latest.current = handler;
+/**
+ * Calls `handler`, always its latest version, for each backend event of this name. Events from
+ * before that are lost; `onListening` is the moment to ask for what they said.
+ */
+export function useBackendEvent<T>(name: string, handler: (payload: T) => void, onListening?: () => void) {
+  const latest = useRef({ handler, onListening });
+  latest.current = { handler, onListening };
   useEffect(() => {
-    const unlisten = listen<T>(name, (event) => latest.current(event.payload));
+    let disposed = false;
+    const unlisten = listen<T>(name, (event) => latest.current.handler(event.payload));
+    unlisten.then(() => !disposed && latest.current.onListening?.());
     return () => {
+      disposed = true;
       unlisten.then((stop) => stop());
     };
   }, [name]);

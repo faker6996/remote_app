@@ -20,6 +20,18 @@ pub enum Changes {
     Everything,
 }
 
+/// The squares that cover a picture of this size, row by row
+pub fn all_tiles(width: u32, height: u32) -> impl Iterator<Item = Rect> {
+    (0..height).step_by(TILE as usize).flat_map(move |y| {
+        (0..width).step_by(TILE as usize).map(move |x| Rect {
+            x,
+            y,
+            width: TILE.min(width - x),
+            height: TILE.min(height - y),
+        })
+    })
+}
+
 /// Compare a frame with the one before it.
 pub fn find_changes(previous: &ScreenFrame, current: &ScreenFrame) -> Changes {
     if (previous.width, previous.height, previous.format) != (current.width, current.height, current.format)

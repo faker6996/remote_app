@@ -76,7 +76,7 @@ Both sides send `Ping` every second and answer with `Pong`, which also measures 
 ### Video
 
 - `DisplayList` tells the viewer which monitors there are; `SelectDisplay` changes the one that is shown.
-- `ScreenFrame` is a whole picture (H.264 or JPEG), `ScreenTile` a changed part (JPEG).
+- `ScreenFrame` is a whole picture (H.264 or JPEG), `ScreenTile` a part of it (JPEG). Tiles can also follow H.264 frames and are drawn over them, in the order in which they were sent.
 - `SelectCodec` chooses the codec. The next frame is complete, so it also restarts a broken stream.
 - `SetQuality` balances sharpness and speed.
 - `CursorShape` and `CursorPosition` come from systems that capture the screen without the pointer.

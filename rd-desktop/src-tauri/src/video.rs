@@ -1,14 +1,14 @@
 //! Host side of the video: a thread that captures, compresses and sends the screen.
 //!
 //! It never works ahead of the network, sends nothing while the picture stays the same, and then
-//! looks at the screen less often.
+//! looks at the screen less often. What travels as video and what as tiles: see sharpen.rs.
 
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use rd_codec::{encode_jpeg, encode_jpeg_tile, find_changes, Changes, H264Encoder};
+use rd_codec::{encode_jpeg, encode_jpeg_tile, find_changes, Changes, H264Encoder, Rect};
 use rd_core::{
     CaptureError, Channel, CodecType, DisplayInfo, ProtocolMessage, ScreenCapture, ScreenFrame, StreamQuality,
 };
@@ -17,14 +17,19 @@ use tokio::sync::oneshot;
 use tracing::{info, warn};
 
 use crate::session::Session;
+use crate::sharpen::{Sharpener, Step};
 
 const MAX_FPS: u32 = 30;
 const FRAME_TIME: Duration = Duration::from_nanos(1_000_000_000 / MAX_FPS as u64);
 /// How often to look for changes once nothing has moved for a while
 const IDLE_TIME: Duration = Duration::from_millis(100);
 const FRAMES_UNTIL_IDLE: u32 = 10;
-/// H.264 frames sent after the last change; they sharpen the picture
+/// H.264 frames sent after the last change when no tiles follow; they improve the picture
 const REFINING_FRAMES: u32 = 15;
+/// Sharp tiles may take this many times the bitrate of the video, as they are sent only once
+const SHARPENING_SPEED: usize = 4;
+/// Small ones hardly need data, but the viewer has to draw them all
+const TILES_PER_FRAME: usize = 40;
 /// While the network catches up
 const BACKLOG_WAIT: Duration = Duration::from_millis(5);
 const DISPLAY_CHECK: Duration = Duration::from_secs(5);
@@ -101,6 +106,7 @@ struct Stream {
     quality: StreamQuality,
     /// Only exists while H.264 is in use
     encoder: Option<H264Encoder>,
+    sharpener: Sharpener,
     /// Lowers the bitrate when the network is slower than that
     pace: Pace,
     current: ScreenFrame,
@@ -131,6 +137,7 @@ impl Stream {
             codec: CodecType::H264,
             quality: StreamQuality::default(),
             encoder: None,
+            sharpener: Sharpener::default(),
             pace: Pace::default(),
             current: ScreenFrame::default(),
             previous: ScreenFrame::default(),
@@ -193,7 +200,7 @@ impl Stream {
             if self.send_cursor().is_err() || self.send_changes().is_err() {
                 return Ok(());
             }
-            if self.unchanged > FRAMES_UNTIL_IDLE + REFINING_FRAMES {
+            if self.unchanged > FRAMES_UNTIL_IDLE + REFINING_FRAMES && !self.is_sharpening() {
                 next_frame = now + IDLE_TIME;
             }
         }
@@ -212,8 +219,11 @@ impl Stream {
             Command::Quality(quality) => {
                 self.quality = quality;
                 self.pace = Pace::default();
-                // Let a still JPEG picture change its quality, too
-                self.refresh |= self.codec == CodecType::Jpeg;
+                // Let a still picture change its quality, too
+                match self.codec {
+                    CodecType::Jpeg => self.refresh = true,
+                    CodecType::H264 => self.sharpener.sent_video(self.previous.width, self.previous.height),
+                }
             }
             Command::Display(id) => {
                 match self.runtime.block_on(self.capture.set_target_display(id)) {
@@ -317,9 +327,8 @@ impl Stream {
         }
 
         let messages = match self.codec {
-            CodecType::H264 if self.unchanged > REFINING_FRAMES => Vec::new(),
-            CodecType::H264 => match self.encode_h264(refresh) {
-                Ok(message) => message.into_iter().collect(),
+            CodecType::H264 => match self.encode_mixed(&changes, refresh) {
+                Ok(messages) => messages,
                 Err(e) => {
                     warn!("Switching to JPEG: {}", e);
                     self.codec = CodecType::Jpeg;
@@ -335,6 +344,58 @@ impl Stream {
         }
         self.sequence += 1;
         messages.into_iter().try_for_each(|message| self.send(message))
+    }
+
+    fn is_sharpening(&self) -> bool {
+        self.codec == CodecType::H264 && tile_quality(self.quality).is_some() && !self.sharpener.is_done()
+    }
+
+    /// Video, sharp tiles, or nothing
+    fn encode_mixed(&mut self, changes: &Changes, refresh: bool) -> Result<Vec<ProtocolMessage>, rd_core::CodecError> {
+        let Some(quality) = tile_quality(self.quality) else {
+            if self.unchanged > REFINING_FRAMES {
+                return Ok(Vec::new());
+            }
+            return Ok(self.encode_h264(refresh)?.into_iter().collect());
+        };
+        let bitrate = self.pace.bitrate(target_bitrate(self.quality, &self.current));
+        let tiles = match self.sharpener.plan(changes, bitrate, Instant::now()) {
+            Step::Nothing => return Ok(Vec::new()),
+            Step::Video => {
+                let message = self.encode_h264(refresh)?;
+                self.sharpener.sent_video(self.current.width, self.current.height);
+                return Ok(message.into_iter().collect());
+            }
+            Step::Tiles(tiles) => tiles,
+        };
+        let start = Instant::now();
+        let mut bytes = 0;
+        let mut messages = Vec::new();
+        for tile in tiles {
+            messages.push(self.encode_tile(tile, quality, &mut bytes)?);
+        }
+        self.sharpener.sent_changes(bytes);
+        let limit = bitrate as usize / 8 / MAX_FPS as usize * SHARPENING_SPEED;
+        while bytes < limit && messages.len() < TILES_PER_FRAME {
+            let Some(tile) = self.sharpener.next_blurred() else { break };
+            messages.push(self.encode_tile(tile, quality, &mut bytes)?);
+        }
+        if !messages.is_empty() {
+            self.stats.encoded(start.elapsed(), bytes);
+        }
+        Ok(messages)
+    }
+
+    fn encode_tile(
+        &mut self,
+        tile: Rect,
+        quality: u8,
+        bytes: &mut usize,
+    ) -> Result<ProtocolMessage, rd_core::CodecError> {
+        let data = encode_jpeg_tile(&self.current, tile, quality, &mut self.tile)?;
+        *bytes += data.len();
+        let Rect { x, y, width, height } = tile;
+        Ok(ProtocolMessage::ScreenTile { sequence: self.sequence, x, y, width, height, data })
     }
 
     fn encode_h264(&mut self, refresh: bool) -> Result<Option<ProtocolMessage>, rd_core::CodecError> {
@@ -362,37 +423,24 @@ impl Stream {
     fn encode_jpegs(&mut self, changes: Changes) -> Vec<ProtocolMessage> {
         let quality = match self.quality {
             StreamQuality::Speed => 50,
-            StreamQuality::Balanced => 70,
-            StreamQuality::Best => 85,
+            StreamQuality::Balanced => 80,
+            StreamQuality::Best => 92,
         };
         let start = Instant::now();
+        let mut bytes = 0;
         let encoded: Result<Vec<_>, _> = match changes {
             Changes::None => return Vec::new(),
-            Changes::Everything => {
-                encode_jpeg(&self.current, quality).map(|data| vec![self.whole_frame(CodecType::Jpeg, data)])
+            Changes::Everything => encode_jpeg(&self.current, quality).map(|data| {
+                bytes = data.len();
+                vec![self.whole_frame(CodecType::Jpeg, data)]
+            }),
+            Changes::Tiles(tiles) => {
+                tiles.into_iter().map(|tile| self.encode_tile(tile, quality, &mut bytes)).collect()
             }
-            Changes::Tiles(tiles) => tiles
-                .into_iter()
-                .map(|tile| {
-                    let data = encode_jpeg_tile(&self.current, tile, quality, &mut self.tile)?;
-                    Ok(ProtocolMessage::ScreenTile {
-                        sequence: self.sequence,
-                        x: tile.x,
-                        y: tile.y,
-                        width: tile.width,
-                        height: tile.height,
-                        data,
-                    })
-                })
-                .collect(),
         };
         match encoded {
             Ok(messages) => {
-                let size = |m: &ProtocolMessage| match m {
-                    ProtocolMessage::ScreenFrame { data, .. } | ProtocolMessage::ScreenTile { data, .. } => data.len(),
-                    _ => 0,
-                };
-                self.stats.encoded(start.elapsed(), messages.iter().map(size).sum());
+                self.stats.encoded(start.elapsed(), bytes);
                 messages
             }
             Err(e) => {
@@ -416,6 +464,15 @@ impl Stream {
                 self.session.link.rtt()
             );
         }
+    }
+}
+
+/// JPEG quality of the tiles that replace the video picture, if any
+fn tile_quality(quality: StreamQuality) -> Option<u8> {
+    match quality {
+        StreamQuality::Speed => None,
+        StreamQuality::Balanced => Some(90),
+        StreamQuality::Best => Some(95),
     }
 }
 

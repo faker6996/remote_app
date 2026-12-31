@@ -3,7 +3,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use rd_core::{CodecType, SessionPermissions, StreamQuality};
+use rd_core::{CodecType, CursorShape, DisplayInfo, SessionPermissions, StreamQuality};
 use rd_platform::ClipboardService;
 use rd_transport::WebRTCTransport;
 use serde::Serialize;
@@ -70,6 +70,20 @@ pub struct VideoSettings {
     pub display: Option<u32>,
 }
 
+/// The monitors of the other device
+#[derive(Clone, Serialize)]
+pub struct DisplayList {
+    pub displays: Vec<DisplayInfo>,
+    pub selected: u32,
+}
+
+/// What the host said about its screen. It does so once, maybe before the UI listens.
+#[derive(Clone, Default, Serialize)]
+pub struct RemoteScreen {
+    pub displays: Option<DisplayList>,
+    pub cursor: Option<CursorShape>,
+}
+
 /// Password access to this device
 #[derive(Default)]
 pub struct Unattended {
@@ -99,6 +113,7 @@ pub struct Inner {
     pub clipboard: ClipboardService,
     pub media: MediaQueue,
     pub video: Mutex<VideoSettings>,
+    pub remote_screen: Mutex<RemoteScreen>,
     pub audio_muted: std::sync::atomic::AtomicBool,
     pub unattended: Mutex<Unattended>,
     pub throttle: Mutex<Throttle>,
@@ -129,6 +144,7 @@ impl App {
                 quality: StreamQuality::default(),
                 display: None,
             }),
+            remote_screen: Mutex::default(),
             audio_muted: true.into(),
             unattended: Mutex::default(),
             throttle: Mutex::default(),

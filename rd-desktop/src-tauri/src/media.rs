@@ -104,7 +104,7 @@ impl MediaQueue {
                 // Keyframes start with a sequence parameter set (NAL type 7)
                 let full = data.get(4).is_some_and(|b| data.starts_with(&[0, 0, 0, 1]) && b & 0x1F == 7);
                 queue.broken &= !full;
-                let count = queue.records.iter().filter(|r| r.is_video()).count();
+                let count = queue.records.iter().filter(|r| r.kind == Kind::H264).count();
                 if !queue.broken && (count >= Self::MAX_VIDEO_RECORDS || queue.bytes > Self::MAX_VIDEO_BYTES) {
                     queue.retain(|r| !r.is_video());
                     queue.broken = true;

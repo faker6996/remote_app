@@ -8,6 +8,7 @@ mod input;
 mod logging;
 mod media;
 mod session;
+mod sharpen;
 mod video;
 mod viewer;
 
@@ -45,8 +46,25 @@ fn load_unattended_password(app: &App) {
     }
 }
 
+/// The NVIDIA decoders of GStreamer refuse the stream, and the WebView does not try another one.
+/// Rank 0 leaves them out, so it takes a decoder that works.
+#[cfg(target_os = "linux")]
+fn avoid_broken_decoders() {
+    const VARIABLE: &str = "GST_PLUGIN_FEATURE_RANK";
+    const RANKS: &str = "nvh264dec:0,nvh264sldec:0";
+    let ranks = match std::env::var(VARIABLE) {
+        // What the user chose comes last and wins
+        Ok(chosen) if !chosen.is_empty() => format!("{RANKS},{chosen}"),
+        _ => RANKS.to_string(),
+    };
+    std::env::set_var(VARIABLE, ranks);
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Before there are other threads; the WebView inherits it
+    #[cfg(target_os = "linux")]
+    avoid_broken_decoders();
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     tauri::Builder::default()
@@ -81,6 +99,7 @@ pub fn run() {
             commands::set_video_codec,
             commands::set_stream_quality,
             commands::select_display,
+            commands::get_remote_screen,
             commands::set_audio_muted,
             commands::send_file,
             commands::respond_file_transfer,

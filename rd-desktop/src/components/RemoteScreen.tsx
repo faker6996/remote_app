@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   IconAdjustments,
+  IconDeviceDesktop,
   IconEye,
   IconFileUpload,
   IconKeyboard,
@@ -15,7 +16,7 @@ import {
   useBackendEvent,
   useStored,
   type CursorShape,
-  type DisplayInfo,
+  type DisplayList,
   type LinkStatus,
   type SessionStatus,
   type StreamQuality,
@@ -25,7 +26,8 @@ import { t } from "../i18n";
 import { MediaPlayer } from "../mediaPlayer";
 import { RemoteCursor } from "../remoteCursor";
 import { attachRemoteInput, sendShortcut, SHORTCUTS } from "../remoteInput";
-import { Button, Choice, Code } from "./ui";
+import { SmoothView } from "../smoothView";
+import { Button, Code, Segmented } from "./ui";
 
 interface Props {
   session: Extract<SessionStatus, { state: "active" | "reconnecting" }>;
@@ -48,7 +50,7 @@ export function RemoteScreen({ session, link, onSendFile, onNotice }: Props) {
   const [quality, setQuality] = useStored<StreamQuality>("quality", "balanced");
   const [actualSize, setActualSize] = useState(false);
   const [muted, setMuted] = useState(true);
-  const [displays, setDisplays] = useState<{ displays: DisplayInfo[]; selected: number } | null>(null);
+  const [displays, setDisplays] = useState<DisplayList | null>(null);
   const [stats, setStats] = useState({ fps: 0, mbps: 0, size: "" });
   const [fullscreen, setFullscreen] = useState(false);
   // For trying the app on one computer: there, hovering would move the one shared cursor back and forth
@@ -60,8 +62,18 @@ export function RemoteScreen({ session, link, onSendFile, onNotice }: Props) {
   const permissions = active ? session.permissions : null;
   const canControl = permissions?.input ?? false;
 
-  useBackendEvent<{ displays: DisplayInfo[]; selected: number }>("display_list", setDisplays);
-  useBackendEvent<CursorShape>("cursor_shape", (shape) => cursorRef.current?.setShape(shape));
+  // The host reports both once at the start, which is often before this component listens
+  useBackendEvent<DisplayList>("display_list", setDisplays, () => {
+    api.getRemoteScreen().then((screen) => setDisplays((current) => current ?? screen.displays), console.error);
+  });
+  const hasShape = useRef(false);
+  const setShape = (shape: CursorShape) => {
+    hasShape.current = true;
+    cursorRef.current?.setShape(shape);
+  };
+  useBackendEvent<CursorShape>("cursor_shape", setShape, () => {
+    api.getRemoteScreen().then(({ cursor }) => cursor && !hasShape.current && setShape(cursor), console.error);
+  });
   useBackendEvent<{ x: number; y: number }>("cursor_position", ({ x, y }) => cursorRef.current?.setPosition(x, y));
 
   const latest = useRef({ onNotice });
@@ -69,13 +81,19 @@ export function RemoteScreen({ session, link, onSendFile, onNotice }: Props) {
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const player = new MediaPlayer(canvas, (reason) => {
-      console.warn("Falling back to JPEG:", reason);
-      h264Works = false;
-      setCodec("jpeg");
-      latest.current.onNotice(t("This computer could not decode H.264 video, so the session switched to JPEG."));
-      api.setCodec("jpeg").catch(console.error);
-    });
+    // Before the pointer, which belongs on top of it
+    const view = new SmoothView(canvas);
+    const player = new MediaPlayer(
+      canvas,
+      () => view.update(),
+      (reason) => {
+        console.warn("Falling back to JPEG:", reason);
+        h264Works = false;
+        setCodec("jpeg");
+        latest.current.onNotice(t("This computer could not decode H.264 video, so the session switched to JPEG."));
+        api.setCodec("jpeg").catch(console.error);
+      },
+    );
     playerRef.current = player;
     const cursor = new RemoteCursor(canvas);
     cursorRef.current = cursor;
@@ -99,6 +117,7 @@ export function RemoteScreen({ session, link, onSendFile, onNotice }: Props) {
       playerRef.current = null;
       cursorRef.current = null;
       cursor.dispose();
+      view.dispose();
     };
   }, []);
 
@@ -134,60 +153,56 @@ export function RemoteScreen({ session, link, onSendFile, onNotice }: Props) {
   /** Keys should go to the remote device again after using the toolbar */
   const focusScreen = () => canvasRef.current?.focus();
 
+  const monitors = [...(displays?.displays ?? [])].sort((a, b) => a.x - b.x || a.y - b.y);
+
   return (
-    <div ref={containerRef} className="h-full flex flex-col bg-[#081214]">
-      <div
-        role="toolbar"
-        aria-label={t("Session")}
-        className="flex h-12 shrink-0 items-center gap-2 bg-mine px-3 text-mine-foreground"
-      >
-        <span
-          className="inline-flex shrink-0 items-center rounded-control bg-theirs px-2.5 py-1 text-theirs-foreground"
-        >
-          <Code value={session.peer} />
+    <div ref={containerRef} className="dark relative flex h-full flex-col bg-[#0b0c0e] text-foreground">
+      <Bar floating={fullscreen}>
+        <span className="flex shrink-0 items-center gap-2.25 pl-1.5">
+          <span aria-hidden="true" className={`size-2.25 rounded-full bg-theirs ${active ? "" : "animate-blink"}`} />
+          <Code value={session.peer} className="font-[600]" />
         </span>
-        <div
+        <span
           title={t("Pictures per second, data rate, round trip time")}
-          className="hidden min-[900px]:flex items-center gap-3 text-[0.8125rem] tabular-nums whitespace-nowrap
-            opacity-75"
+          className="hidden items-center gap-3 pl-1 text-[0.8rem] whitespace-nowrap text-muted-foreground tabular-nums
+            min-[960px]:flex"
         >
-          <span className="min-w-20">{stats.fps ? `${stats.fps} FPS` : t("Still picture")}</span>
-          <span className="min-w-20">{stats.mbps.toFixed(1)} Mbit/s</span>
-          {link && <span className="min-w-12">{link.rtt_ms} ms</span>}
-        </div>
+          <span className="min-w-16">{stats.fps ? `${stats.fps} FPS` : t("Still picture")}</span>
+          <span className="min-w-18">{stats.mbps.toFixed(1)} Mbit/s</span>
+          {link && <span className="min-w-10">{link.rtt_ms} ms</span>}
+        </span>
         {active && !canControl && (
-          <span
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-control border border-current/25 px-2 py-0.5
-              text-[0.8125rem] font-medium whitespace-nowrap"
-          >
-            <IconEye className="size-5" stroke={1.75} />
+          <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-strong px-2.5 py-0.5 text-[0.8rem] font-[540]">
+            <IconEye className="size-4" stroke={1.75} aria-hidden="true" />
             {t("View only")}
           </span>
         )}
         <span className="flex-1" />
 
-        {displays && displays.displays.length > 1 && (
-          <select
-            aria-label={t("Monitor")}
-            value={displays.selected}
-            onChange={(e) => {
-              const selected = Number(e.target.value);
+        {displays && monitors.length > 1 && (
+          <Segmented
+            label={t("Monitor")}
+            value={String(displays.selected)}
+            onChange={(id) => {
+              const selected = Number(id);
               setDisplays({ ...displays, selected });
               api.selectDisplay(selected).catch(console.error);
               focusScreen();
             }}
-            className="h-9 max-w-48 min-w-0 truncate rounded-control border border-current/25 bg-transparent px-2.5
-              text-sm"
-          >
-            {displays.displays.map((display) => (
-              <option key={display.id} value={display.id} className="bg-card text-foreground">
-                {display.name} ({display.width}×{display.height})
-              </option>
-            ))}
-          </select>
+            options={monitors.map(({ id, name, width, height }, index) => ({
+              value: String(id),
+              title: t("Monitor {0}: {1}", index + 1, `${name} (${width}×${height})`),
+              text: (
+                <>
+                  <IconDeviceDesktop className="size-4" stroke={1.75} aria-hidden="true" />
+                  {index + 1}
+                </>
+              ),
+            }))}
+          />
         )}
         {canControl && (
-          <Menu label={t("Send keys")} icon={<IconKeyboard className="size-4" stroke={1.75} />}>
+          <Menu label={t("Send keys")} icon={<IconKeyboard className="size-4.5" stroke={1.75} aria-hidden="true" />}>
             {(close) =>
               SHORTCUTS.map(({ label, keys }) => (
                 <MenuItem
@@ -204,38 +219,49 @@ export function RemoteScreen({ session, link, onSendFile, onNotice }: Props) {
             }
           </Menu>
         )}
-        <Menu label={t("View")} icon={<IconAdjustments className="size-4" stroke={1.75} />}>
+        <Menu label={t("View")} icon={<IconAdjustments className="size-4.5" stroke={1.75} aria-hidden="true" />}>
           {() => (
-            <div className="space-y-4 p-2.5">
-              <Choice
+            <div className="space-y-3.5 p-2">
+              <Setting
                 label={t("Quality")}
                 value={quality}
                 onChange={setQuality}
-                options={{ speed: t("Faster"), balanced: t("Balanced"), best: t("Sharper") }}
+                options={[
+                  { value: "speed", text: t("Faster") },
+                  { value: "balanced", text: t("Balanced") },
+                  { value: "best", text: t("Sharper") },
+                ]}
               />
-              <Choice
+              <Setting
                 label={t("Size")}
                 value={actualSize ? "actual" : "fit"}
                 onChange={(size) => setActualSize(size === "actual")}
-                options={{ fit: t("Fit to window"), actual: t("Actual size") }}
+                options={[
+                  { value: "fit", text: t("Fit to window") },
+                  { value: "actual", text: t("Actual size") },
+                ]}
               />
-              <Choice
+              <Setting
                 label={t("Video format")}
                 value={codec}
                 onChange={changeCodec}
-                options={{ h264: "H.264", jpeg: "JPEG" }}
+                options={[
+                  { value: "h264", text: "H.264" },
+                  { value: "jpeg", text: "JPEG" },
+                ]}
               />
               {import.meta.env.DEV && (
-                <Choice
+                <Setting
                   label="Mouse (developer option)"
                   value={hover ? "full" : "clicks"}
                   onChange={(mouse) => setHover(mouse === "full")}
-                  options={{ full: "All moves", clicks: "Only clicks" }}
+                  options={[
+                    { value: "full", text: "All moves" },
+                    { value: "clicks", text: "Only clicks" },
+                  ]}
                 />
               )}
-              <p className="text-[0.8125rem] tabular-nums text-muted-foreground">
-                {t("Remote screen: {0}", stats.size)}
-              </p>
+              <p className="text-[0.8rem] text-muted-foreground tabular-nums">{t("Remote screen: {0}", stats.size)}</p>
             </div>
           )}
         </Menu>
@@ -247,11 +273,7 @@ export function RemoteScreen({ session, link, onSendFile, onNotice }: Props) {
               focusScreen();
             }}
           >
-            {muted ? (
-              <IconVolumeOff className="size-4" stroke={1.75} />
-            ) : (
-              <IconVolume className="size-4" stroke={1.75} />
-            )}
+            {muted ? <IconVolumeOff className="size-4.5" stroke={1.75} /> : <IconVolume className="size-4.5" stroke={1.75} />}
           </IconButton>
         )}
         {permissions?.files && (
@@ -262,21 +284,21 @@ export function RemoteScreen({ session, link, onSendFile, onNotice }: Props) {
               focusScreen();
             }}
           >
-            <IconFileUpload className="size-4" stroke={1.75} />
+            <IconFileUpload className="size-4.5" stroke={1.75} />
           </IconButton>
         )}
         <IconButton label={fullscreen ? t("Leave full screen") : t("Full screen")} onClick={toggleFullscreen}>
-          {fullscreen ? (
-            <IconMinimize className="size-4" stroke={1.75} />
-          ) : (
-            <IconMaximize className="size-4" stroke={1.75} />
-          )}
+          {fullscreen ? <IconMinimize className="size-4.5" stroke={1.75} /> : <IconMaximize className="size-4.5" stroke={1.75} />}
         </IconButton>
-        <Button variant="danger" size="sm" onClick={() => api.stopSession()}>
-          <IconPhoneOff className="size-4" stroke={1.75} />
+        <Button
+          size="sm"
+          className="ml-1 h-8! border-transparent! bg-[#d92d33]! px-3! text-white hover:bg-[#c4252b]!"
+          onClick={() => api.stopSession()}
+        >
+          <IconPhoneOff className="size-4" stroke={1.75} aria-hidden="true" />
           {t("Disconnect")}
         </Button>
-      </div>
+      </Bar>
 
       <div className="flex-1 min-h-0 relative">
         <div className={`absolute inset-0 flex ${actualSize ? "overflow-auto" : "overflow-hidden"}`}>
@@ -295,8 +317,8 @@ export function RemoteScreen({ session, link, onSendFile, onNotice }: Props) {
           >
             <p
               role="status"
-              className="inline-flex items-center gap-2.5 rounded-control bg-card px-4 py-2 text-sm font-medium
-                text-foreground shadow-float animate-enter"
+              className="inline-flex items-center gap-2.5 rounded-full border border-border-strong bg-card px-4 py-2
+                text-sm font-[540] shadow-float animate-enter"
             >
               <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-theirs animate-blink" />
               {active ? t("The connection is unstable...") : t("Connection lost. Reconnecting...")}
@@ -304,6 +326,78 @@ export function RemoteScreen({ session, link, onSendFile, onNotice }: Props) {
           </div>
         )}
       </div>
+    </div>
+  );
+}
+
+/**
+ * The toolbar. In full screen the remote screen gets all the space, so that every pixel is shown as
+ * it is, and the bar floats above it: it hides by itself and comes back at the top edge.
+ */
+function Bar({ floating, children }: { floating: boolean; children: React.ReactNode }) {
+  const [shown, setShown] = useState(true);
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const hideIn = (time: number) => {
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => setShown(false), time);
+  };
+  const show = () => {
+    clearTimeout(timer.current);
+    setShown(true);
+  };
+  useEffect(() => {
+    show();
+    // Long enough to notice where it goes
+    if (floating) hideIn(2500);
+    return () => clearTimeout(timer.current);
+  }, [floating]);
+
+  if (!floating) {
+    return (
+      <div role="toolbar" aria-label={t("Session")} className="flex h-12 shrink-0 items-center gap-1.5 border-b border-border bg-background px-2.5">
+        {children}
+      </div>
+    );
+  }
+  return (
+    <>
+      <button
+        type="button"
+        aria-label={t("Show the toolbar")}
+        onMouseEnter={show}
+        onMouseLeave={() => hideIn(700)}
+        onFocus={show}
+        onClick={show}
+        className="group absolute top-0 left-1/2 z-10 flex h-2.5 w-40 -translate-x-1/2 justify-center"
+      >
+        <span className="h-1.25 w-16 rounded-b-full border border-t-0 border-white/30 bg-[#191a1e]/80" />
+      </button>
+      <div
+        role="toolbar"
+        aria-label={t("Session")}
+        inert={!shown}
+        onMouseEnter={show}
+        onMouseLeave={() => hideIn(700)}
+        className={`absolute top-2.5 left-1/2 z-20 flex h-12 w-max max-w-[calc(100%-1.25rem)] -translate-x-1/2 items-center
+          gap-1.5 rounded-full border border-border-strong bg-card pr-2 pl-3 shadow-float
+          transition-[opacity,translate,visibility] duration-180 ease-out ${
+            shown ? "" : "invisible -translate-y-3 opacity-0"
+          }`}
+      >
+        {children}
+      </div>
+    </>
+  );
+}
+
+/** A labelled choice in the view menu */
+function Setting<T extends string>(props: React.ComponentProps<typeof Segmented<T>>) {
+  return (
+    <div className="space-y-1.5">
+      <div aria-hidden="true" className="text-[0.82rem] font-[540] text-muted-foreground">
+        {props.label}
+      </div>
+      <Segmented {...props} className="w-full" />
     </div>
   );
 }
@@ -345,15 +439,15 @@ function Menu({
         aria-haspopup="true"
         aria-expanded={open}
         onClick={() => setOpen(!open)}
-        className="min-[1000px]:w-auto min-[1000px]:px-3"
+        className="aria-expanded:bg-strong aria-expanded:text-foreground min-[1080px]:w-auto min-[1080px]:px-2.5"
       >
         {icon}
-        <span className="hidden min-[1000px]:inline">{label}</span>
+        <span className="hidden min-[1080px]:inline">{label}</span>
       </Button>
       {open && (
         <div
-          className="absolute right-0 top-full mt-2 z-20 min-w-64 origin-top-right rounded-control bg-card p-1.5
-            text-foreground shadow-float animate-enter"
+          className="absolute top-full right-0 z-20 mt-2.5 min-w-68 origin-top-right rounded-card border
+            border-border-strong bg-card p-1.5 shadow-float animate-enter"
         >
           {children(() => setOpen(false))}
         </div>
@@ -368,7 +462,7 @@ function MenuItem({ onClick, children }: { onClick: () => void; children: React.
       type="button"
       onClick={onClick}
       className="flex w-full items-center gap-1.5 rounded-inner px-3 py-2 text-left text-sm transition-colors
-        duration-150 hover:bg-sunken focus-visible:bg-sunken focus-visible:outline-none"
+        duration-140 hover:bg-strong focus-visible:bg-strong focus-visible:outline-none"
     >
       {children}
     </button>
@@ -382,7 +476,7 @@ function ShortcutLabel({ label }: { label: string }) {
       {label.split(" + ").map((key, index) => (
         <span key={key} className="inline-flex items-center gap-1">
           {index > 0 && <span className="text-muted-foreground">+</span>}
-          <kbd className="rounded-inner border border-border bg-sunken px-1.5 py-0.5 text-[0.8125rem] font-medium">
+          <kbd className="rounded-[0.375rem] border border-border-strong px-1.75 py-0.5 text-[0.78rem] font-[560] text-secondary-foreground">
             {key}
           </kbd>
         </span>
