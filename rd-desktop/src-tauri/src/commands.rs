@@ -7,6 +7,7 @@ use std::time::Duration;
 use rd_core::{CodecType, InputEvent, ProtocolMessage, SessionPermissions, StreamQuality};
 use tauri::{State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_opener::OpenerExt;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
@@ -234,4 +235,17 @@ pub fn check_permissions() -> SystemPermissions {
 #[tauri::command]
 pub fn open_accessibility_settings() {
     rd_platform::open_accessibility_settings();
+}
+
+/// Whether the APT repository from the README is set up, so that `apt` installs updates
+#[tauri::command]
+pub fn is_from_apt() -> bool {
+    cfg!(target_os = "linux") && std::path::Path::new("/etc/apt/sources.list.d/remote-desktop.list").exists()
+}
+
+/// Show the latest version in the browser
+#[tauri::command]
+pub fn open_downloads(app: State<App>) -> Result<(), String> {
+    const PAGE: &str = "https://github.com/faker6996/remote_app/releases/latest";
+    app.handle.opener().open_url(PAGE, None::<&str>).map_err(|e| e.to_string())
 }

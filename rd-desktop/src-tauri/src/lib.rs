@@ -72,6 +72,7 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|handle, _, _| background::show_window(handle)))
         .plugin(tauri_plugin_autostart::Builder::new().arg(background::HIDDEN).build())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::Builder::new().open_js_links_on_click(false).build())
         .manage(background::KeepRunning::default())
         .on_window_event(background::on_window_event)
         .setup(|tauri_app| {
@@ -105,6 +106,8 @@ pub fn run() {
             commands::respond_file_transfer,
             commands::check_permissions,
             commands::open_accessibility_settings,
+            commands::is_from_apt,
+            commands::open_downloads,
             background::set_background,
             background::get_autostart,
             background::set_autostart,

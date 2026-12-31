@@ -2,7 +2,9 @@ import { useEffect, useState } from "react";
 import { api } from "../backend";
 import { LANGUAGES, t, tMessage, type Language } from "../i18n";
 import type { Theme } from "../theme";
+import type { Updates } from "../updates";
 import { Button, Callout, Page, Row, Rows, Segmented, Switch, TextInput } from "./ui";
+import { VersionSection } from "./VersionSection";
 
 interface Props {
   language: Language;
@@ -14,6 +16,9 @@ interface Props {
   serverUrl: string;
   onServerUrl: (url: string) => void;
   serverError: string | null;
+  updates: Updates;
+  lookForUpdates: boolean;
+  onLookForUpdates: (l: boolean) => void;
 }
 
 export function SettingsPage({
@@ -26,6 +31,9 @@ export function SettingsPage({
   serverUrl,
   onServerUrl,
   serverError,
+  updates,
+  lookForUpdates,
+  onLookForUpdates,
 }: Props) {
   const [autostart, setAutostart] = useState(false);
   const [autostartError, setAutostartError] = useState<string | null>(null);
@@ -53,8 +61,12 @@ export function SettingsPage({
   const isValid = /^wss?:\/\/[^\s/]+/.test(trimmed);
   const isUnencrypted = trimmed.startsWith("ws://") && !/^ws:\/\/(localhost|127\.|\[::1\])/.test(trimmed);
 
+  const versionSection = <VersionSection updates={updates} enabled={lookForUpdates} onEnabled={onLookForUpdates} />;
+
   return (
     <Page title={t("Settings")} description={t("Changes take effect at once.")}>
+      {/* At the top if there is something to do */}
+      {updates.available && versionSection}
       <Rows>
         <Row wide label={t("Language")}>
           <Segmented
@@ -122,6 +134,8 @@ export function SettingsPage({
         </form>
         {serverError && <Callout tone="danger">{t("{0}. Trying again...", tMessage(serverError))}</Callout>}
       </section>
+
+      {!updates.available && versionSection}
     </Page>
   );
 }

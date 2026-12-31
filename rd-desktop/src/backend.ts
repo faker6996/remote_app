@@ -71,6 +71,9 @@ export interface FileProgress {
   is_sender: boolean;
 }
 
+/** Names that the user gave to other devices, by ID */
+export type PeerNames = Record<string, string>;
+
 export const api = {
   startHost: (signalingUrl: string) => invoke("start_host", { signalingUrl }),
   stopHost: () => invoke("stop_host"),
@@ -95,6 +98,9 @@ export const api = {
     invoke("set_background", { keepRunning, showLabel, quitLabel }),
   getAutostart: () => invoke<boolean>("get_autostart"),
   setAutostart: (enabled: boolean) => invoke("set_autostart", { enabled }),
+  /** Whether APT installs the updates of this app */
+  isFromApt: () => invoke<boolean>("is_from_apt"),
+  openDownloads: () => invoke("open_downloads"),
   openAccessibilitySettings: () => invoke("open_accessibility_settings"),
 };
 

@@ -66,7 +66,7 @@ The video thread of the host repeats this up to 30 times a second:
    - Many: as H.264, which stores colours at half the resolution. Once the picture has been calm for a few frames, all areas that are still soft follow as JPEG, spread over several frames.
    - With the quality "Faster", H.264 only. If the viewer cannot decode H.264, JPEG only.
 
-The bitrate follows how fast the send queue empties. Key frames are only sent when a stream starts or the viewer asks for one.
+The bitrate follows how fast the send queue empties. The queue holds what the network carries within its round trip and 100 ms, so that the picture stays current; the round trip counts with at most 400 ms, because a full queue makes it longer. Key frames are only sent when a stream starts or the viewer asks for one.
 
 The viewer passes the data to the WebView in binary form. WebCodecs decodes it, a canvas shows it. JPEG areas are drawn over it, after the video that was sent before them. If the picture has to be made smaller, `smoothView.ts` shows a copy that is scaled without dropping pixels; at full size every pixel is shown as it is. If decoding fails or shows nothing, the viewer asks for JPEG. On Linux the app tells GStreamer to avoid the NVIDIA decoder, which refuses the stream inside WebKit.
 

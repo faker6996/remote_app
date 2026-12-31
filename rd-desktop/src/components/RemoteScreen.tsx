@@ -31,6 +31,8 @@ import { Button, Code, Segmented } from "./ui";
 
 interface Props {
   session: Extract<SessionStatus, { state: "active" | "reconnecting" }>;
+  /** What the user calls the other device */
+  name?: string;
   link: LinkStatus | null;
   onSendFile: () => void;
   onNotice: (text: string) => void;
@@ -40,7 +42,7 @@ interface Props {
 let h264Works = true;
 
 /** The screen of the other device, with a toolbar */
-export function RemoteScreen({ session, link, onSendFile, onNotice }: Props) {
+export function RemoteScreen({ session, name, link, onSendFile, onNotice }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const playerRef = useRef<MediaPlayer | null>(null);
@@ -160,7 +162,13 @@ export function RemoteScreen({ session, link, onSendFile, onNotice }: Props) {
       <Bar floating={fullscreen}>
         <span className="flex shrink-0 items-center gap-2.25 pl-1.5">
           <span aria-hidden="true" className={`size-2.25 rounded-full bg-theirs ${active ? "" : "animate-blink"}`} />
-          <Code value={session.peer} className="font-[600]" />
+          {name ? (
+            <span title={session.peer} className="max-w-44 truncate font-[600]">
+              {name}
+            </span>
+          ) : (
+            <Code value={session.peer} className="font-[600]" />
+          )}
         </span>
         <span
           title={t("Pictures per second, data rate, round trip time")}
@@ -305,7 +313,7 @@ export function RemoteScreen({ session, link, onSendFile, onNotice }: Props) {
           <canvas
             ref={canvasRef}
             tabIndex={0}
-            aria-label={t("Screen of {0}", session.peer)}
+            aria-label={t("Screen of {0}", name ?? session.peer)}
             className={`m-auto focus:outline-none ${actualSize ? "max-w-none" : "max-w-full max-h-full"}`}
           />
         </div>

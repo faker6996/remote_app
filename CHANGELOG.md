@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-12-31
+
+### Added
+
+- The app says when there is a new version and how to get it. It asks GitHub when it starts and every few hours; this can be turned off under Settings.
+- Recent devices can have a name. The name is also shown while connecting and during a session.
+
+### Changed
+
+- On networks that lose packets, such as weak Wi-Fi and mobile networks, the picture arrives earlier and the mouse and keyboard no longer stall.
+- The mouse and keyboard stay quick while a file is sent over a slow network.
+
+### Fixed
+
+- On a bad network, the picture could fall behind further and further, up to many seconds.
+
+This version also works together with 0.4.0. The improvements for weak networks need 0.5.0 on both computers.
+
 ## [0.4.0] - 2026-12-31
 
 ### Added

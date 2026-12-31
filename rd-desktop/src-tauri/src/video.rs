@@ -270,13 +270,16 @@ impl Stream {
 
     /// Whether the network still has to deliver earlier frames
     fn is_behind(&mut self, now: Instant) -> bool {
-        const MIN_QUEUE: u64 = 64 * 1024;
-        const JPEG_QUEUE: u64 = 256 * 1024;
+        // More would only add delay on slow networks. A frame is always sent whole.
+        const MIN_QUEUE: u64 = 16 * 1024;
+        const JPEG_QUEUE: u64 = 64 * 1024;
+        /// Longer ones come from waiting in the queue, and must not make it even longer
+        const MAX_ROUND_TRIP: Duration = Duration::from_millis(400);
         let queued = self.runtime.block_on(self.session.transport.queued(Channel::Video)) as u64;
         let limit = match &self.encoder {
             // What the target rate allows to be on its way, plus a little to wait
             Some(encoder) => {
-                let time = self.session.link.rtt().as_millis() as u64 + 100;
+                let time = self.session.link.rtt().min(MAX_ROUND_TRIP).as_millis() as u64 + 100;
                 (u64::from(encoder.bitrate()) / 8 * time / 1000).max(MIN_QUEUE)
             }
             None => JPEG_QUEUE,

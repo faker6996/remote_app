@@ -30,12 +30,12 @@
 - **Decide what others may do.** The host allows mouse and keyboard, clipboard, files and microphone for each session.
 - **Reach your own computer.** Set a password to connect without anyone at the other end.
 - **Send files and copied text.** In both directions; received files are only saved after a confirmation.
-- **Stay connected.** Sessions come back by themselves after a network failure.
+- **Stay connected.** Sessions come back by themselves after a network failure, and stay usable on weak Wi-Fi and mobile networks.
 - **Run your own server, if you like.** It introduces the two computers to each other and never sees the screen.
 - **English and Vietnamese**, with a light and a dark look.
 
 > [!NOTE]
-> Version 0.4 is young. It has been used between Linux computers. The Windows and macOS versions pass automatic checks, but have hardly been used on real computers yet. [Project status](PROJECT_STATUS.md)
+> Version 0.5 is young. It has been used between Linux computers. The Windows and macOS versions pass automatic checks, but have hardly been used on real computers yet. [Project status](PROJECT_STATUS.md)
 
 ## Install
 
@@ -64,6 +64,8 @@ The app is not signed by Apple. If macOS blocks it the first time, choose **Open
 
 Download the `*-setup.exe` installer from the [latest release](https://github.com/faker6996/remote_app/releases/latest) and run it. The installer is not signed: if Windows warns about it, choose **More info**, then **Run anyway**.
 
+The app tells you when there is a new version. Update both computers.
+
 <details>
 <summary><b>Update, install from a file, or uninstall</b></summary>
 
@@ -83,6 +85,8 @@ Download the `*-setup.exe` installer from the [latest release](https://github.co
 1. Open the app on both computers. Each one shows its own ID.
 2. Enter the ID of the other computer and click **Connect**.
 3. Compare the code on the two screens. If it is the same, the other person clicks **Accept**.
+
+The app remembers the computers you connected to. Click the pencil next to one to give it a name.
 
 To reach a computer when nobody is there, set a password under **Access** on it first. Enter that password together with the ID. Under **Settings** you can also keep the app running when its window is closed, and start it with the computer.
 
@@ -120,7 +124,7 @@ Both sides can send files. A file lands in the **Downloads** folder and never re
 - The 6-digit code reveals whether someone placed themselves between the two computers. Decline if it differs.
 - The access password itself is never sent. The host keeps only a value to check it, in the keychain of the system, and too many wrong attempts lock access for a while.
 - The microphone is off unless the host allows it for the session.
-- The app sends no usage data.
+- The app sends no usage data. It asks GitHub for the latest version, unless you turn that off under **Settings**.
 
 The systems ask for permissions themselves: **macOS** for **Screen Recording** and **Accessibility** on the computer that is shown, **Linux on Wayland** for the screen to share.
 

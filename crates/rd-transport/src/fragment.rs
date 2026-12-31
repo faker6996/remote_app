@@ -4,8 +4,9 @@
 
 use bytes::{BufMut, BytesMut};
 
-/// Data channels carry at most 64 KB per packet
-pub const MAX_PAYLOAD: usize = 60_000;
+/// Data channels carry up to 64 KB per packet, but the channels take turns after each one. Input
+/// should not have to wait long.
+pub const MAX_PAYLOAD: usize = 16_000;
 
 const MORE: u8 = 0;
 const LAST: u8 = 1;

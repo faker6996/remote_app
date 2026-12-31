@@ -7,6 +7,7 @@ import {
   type FileOffer,
   type FileProgress,
   type LinkStatus,
+  type PeerNames,
 } from "./backend";
 import { FileOfferDialog, RequestDialog, VerificationDialog } from "./components/dialogs";
 import { HomeScreen } from "./components/HomeScreen";
@@ -18,6 +19,7 @@ import { SettingsPage } from "./components/SettingsPage";
 import { Shell, type PageName } from "./components/Shell";
 import { defaultLanguage, setLanguage, t, tMessage, type Language } from "./i18n";
 import { useTheme } from "./theme";
+import { useUpdates } from "./updates";
 
 const LOCAL_SERVER = "ws://localhost:3030";
 const DEFAULT_SERVER =
@@ -32,6 +34,7 @@ function serverFromOldVersion(): string | null {
     return null;
   }
 }
+/** Devices without a name; the others stay until the user removes them */
 const MAX_RECENT = 5;
 
 export default function App() {
@@ -48,6 +51,9 @@ export default function App() {
   const [sharing, setSharing] = useStored("sharing", true);
   const [keepRunning, setKeepRunning] = useStored("keep-running", false);
   const [recentPeers, setRecentPeers] = useStored<string[]>("recent-peers", []);
+  const [peerNames, setPeerNames] = useStored<PeerNames>("peer-names", {});
+  const [lookForUpdates, setLookForUpdates] = useStored("look-for-updates", true);
+  const updates = useUpdates(lookForUpdates);
   const [link, setLink] = useState<LinkStatus | null>(null);
   const [offers, setOffers] = useState<FileOffer[]>([]); // Oldest first
   const [transfers, setTransfers] = useState<FileProgress[]>([]);
@@ -65,7 +71,11 @@ export default function App() {
   const connected = session?.state === "active";
   const viewedPeer = connected && session.role === "viewer" ? session.peer : null;
   useEffect(() => {
-    if (viewedPeer) setRecentPeers((peers) => [viewedPeer, ...peers.filter((p) => p !== viewedPeer)].slice(0, MAX_RECENT));
+    if (!viewedPeer) return;
+    setRecentPeers((peers) => {
+      let unnamed = 0;
+      return [viewedPeer, ...peers.filter((p) => p !== viewedPeer)].filter((p) => p in peerNames || ++unnamed <= MAX_RECENT);
+    });
   }, [viewedPeer, setRecentPeers]);
   useEffect(() => {
     if (connected) return;
@@ -110,6 +120,13 @@ export default function App() {
       notify({ title: t("File not received"), text: `${offer.file_name}: ${tMessage(error)}`, isError: true });
     }
   };
+  /** Without a name if it is empty */
+  const renamePeer = (peer: string, name: string) =>
+    setPeerNames(({ [peer]: _, ...others }) => (name ? { ...others, [peer]: name } : others));
+  const forgetPeer = (peer: string) => {
+    setRecentPeers((peers) => peers.filter((p) => p !== peer));
+    renamePeer(peer, "");
+  };
   const connect = async (peer: string, password: string) => {
     try {
       await api.connect(serverUrl, peer, password);
@@ -127,12 +144,13 @@ export default function App() {
       {inSession && session.role === "viewer" ? (
         <RemoteScreen
           session={session}
+          name={peerNames[session.peer]}
           link={link}
           onSendFile={sendFile}
           onNotice={(text) => notify({ title: t("Switched to JPEG video"), text }, 8)}
         />
       ) : (
-        <Shell page={busy ? "connect" : page} onPage={setPage} live={busy} locked={busy}>
+        <Shell page={busy ? "connect" : page} onPage={setPage} live={busy} locked={busy} updates={updates}>
           {inSession ? (
             <HostSession session={session} link={link} onSendFile={sendFile} />
           ) : page === "connect" || busy ? (
@@ -141,7 +159,9 @@ export default function App() {
               host={host}
               sharing={sharing}
               recentPeers={recentPeers}
-              onForget={(peer) => setRecentPeers((peers) => peers.filter((p) => p !== peer))}
+              peerNames={peerNames}
+              onRename={renamePeer}
+              onForget={forgetPeer}
               onConnect={connect}
             />
           ) : page === "access" ? (
@@ -162,12 +182,15 @@ export default function App() {
               serverUrl={serverUrl}
               onServerUrl={setServerUrl}
               serverError={host.error}
+              updates={updates}
+              lookForUpdates={lookForUpdates}
+              onLookForUpdates={setLookForUpdates}
             />
           )}
         </Shell>
       )}
       {session.state === "requested" && <RequestDialog key={session.code} code={session.code} />}
-      {session.state === "verifying" && <VerificationDialog peer={session.peer} code={session.code} />}
+      {session.state === "verifying" && <VerificationDialog peer={peerNames[session.peer] ?? session.peer} code={session.code} />}
       {offers.length > 0 && (
         <FileOfferDialog
           key={offers[0].transfer_id}

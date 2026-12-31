@@ -15,6 +15,7 @@ use webrtc::data_channel::{DataChannel, DataChannelEvent, RTCDataChannelInit, RT
 use webrtc::peer_connection::{
     PeerConnection, PeerConnectionBuilder, PeerConnectionEventHandler, RTCConfigurationBuilder, RTCIceCandidateInit,
     RTCIceServer, RTCIceTransportPolicy, RTCPeerConnectionIceEvent, RTCPeerConnectionState, RTCSessionDescription,
+    SettingEngine, SettingEngineBuilder,
 };
 
 use crate::fragment::{self, Assembler};
@@ -182,6 +183,7 @@ impl Connecting {
             let config = config.build();
             PeerConnectionBuilder::new()
                 .with_configuration(config)
+                .with_setting_engine(settings())
                 .with_handler(handler.clone())
                 .with_udp_addrs(addresses)
                 .build()
@@ -228,6 +230,18 @@ impl Connecting {
             }
         }
     }
+}
+
+/// Keeps the mouse and the keyboard quick on networks that lose packets or are busy with a file
+fn settings() -> SettingEngine {
+    SettingEngineBuilder::new()
+        // Notice lost packets by time. Otherwise the last ones wait for the timeout below.
+        .with_sctp_rack_tlp(true)
+        // At least one second by default. It has to stay above the 200 ms that an answer may take.
+        .with_sctp_rto(Duration::from_millis(500), Duration::from_millis(300), Duration::from_secs(2))
+        // The channels take turns, so that input does not queue behind a file or a picture
+        .with_sctp_weighted_fair_queueing(true)
+        .build()
 }
 
 /// Order of the two certificates in the channel binding

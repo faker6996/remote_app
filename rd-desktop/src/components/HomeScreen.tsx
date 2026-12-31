@@ -1,8 +1,9 @@
 import { useRef, useState } from "react";
-import { IconCheck, IconCopy, IconX } from "@tabler/icons-react";
-import { api, type HostStatus, type SessionStatus } from "../backend";
+import { IconCheck, IconCopy } from "@tabler/icons-react";
+import { api, type HostStatus, type PeerNames, type SessionStatus } from "../backend";
 import { t, tMessage } from "../i18n";
 import { PermissionsNotice } from "./PermissionsNotice";
+import { RecentDevices } from "./RecentDevices";
 import { Badge, Button, Callout, Code, Page, Panel, Row, Rows, TextInput } from "./ui";
 
 interface Props {
@@ -10,12 +11,14 @@ interface Props {
   host: HostStatus;
   sharing: boolean;
   recentPeers: string[];
+  peerNames: PeerNames;
+  onRename: (peer: string, name: string) => void;
   onForget: (peer: string) => void;
   onConnect: (peer: string, password: string) => void;
 }
 
 /** The ID of this device, and the way to another one */
-export function HomeScreen({ session, host, sharing, recentPeers, onForget, onConnect }: Props) {
+export function HomeScreen({ session, host, sharing, recentPeers, peerNames, onRename, onForget, onConnect }: Props) {
   const [peer, setPeer] = useState("");
   const [password, setPassword] = useState("");
   const passwordRef = useRef<HTMLInputElement>(null);
@@ -30,7 +33,9 @@ export function HomeScreen({ session, host, sharing, recentPeers, onForget, onCo
       >
         <Panel>
           <Code value={session.peer} className="text-[3.5rem] leading-[1.12] font-[480] tracking-[-0.02em]" />
-          <span className="text-sm text-muted-foreground">{t("ID of the other device")}</span>
+          <span className="max-w-full truncate text-sm text-muted-foreground">
+            {peerNames[session.peer] ?? t("ID of the other device")}
+          </span>
         </Panel>
         <Button size="lg" className="w-full" autoFocus onClick={() => api.stopSession()}>
           {t("Cancel")}
@@ -88,35 +93,16 @@ export function HomeScreen({ session, host, sharing, recentPeers, onForget, onCo
       </form>
 
       {recentPeers.length > 0 && (
-        <section className="space-y-3">
-          <h2 className="font-[620] leading-tight">{t("Recent devices")}</h2>
-          <Rows>
-            {recentPeers.map((id) => (
-              <div key={id} className="flex h-12 items-center gap-1.5 pr-2 pl-4">
-                <Code value={id} className="flex-1 font-[560]" />
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => {
-                    setPeer(id);
-                    passwordRef.current?.focus();
-                  }}
-                >
-                  {t("Use this ID")}
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  aria-label={t("Remove {0} from the list", id)}
-                  title={t("Remove from the list")}
-                  onClick={() => onForget(id)}
-                >
-                  <IconX className="size-4" stroke={1.75} aria-hidden="true" />
-                </Button>
-              </div>
-            ))}
-          </Rows>
-        </section>
+        <RecentDevices
+          peers={recentPeers}
+          names={peerNames}
+          onUse={(id) => {
+            setPeer(id);
+            passwordRef.current?.focus();
+          }}
+          onRename={onRename}
+          onForget={onForget}
+        />
       )}
     </Page>
   );

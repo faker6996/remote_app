@@ -30,7 +30,9 @@ One WebRTC connection with four data channels:
 | `audio` | Microphone | May be lost | 60 KB |
 | `files` | Files | Reliable, in order | 60 KB |
 
-A message is a `ProtocolMessage` in [postcard](https://postcard.jamesmunns.com/) format. It is split into packets of at most 60,000 bytes, each after one byte that says whether more follows (0) or not (1). Every message belongs to one channel and is ignored on the others.
+A message is a `ProtocolMessage` in [postcard](https://postcard.jamesmunns.com/) format. It is split into packets of at most 16,000 bytes (the receiver accepts up to 64 KB), each after one byte that says whether more follows (0) or not (1). Every message belongs to one channel and is ignored on the others.
+
+The channels take turns after each packet, so input does not wait behind a file or a picture.
 
 Video is reliable because the host does not queue pictures: it skips them while the send queue is not empty.
 

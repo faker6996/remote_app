@@ -1,6 +1,6 @@
 # Project status
 
-Version 0.4.0, in development. Updated on 2026-12-31.
+Version 0.5.0, in development. Updated on 2026-12-31.
 
 The app works from end to end on Linux with X11, and has been used between two real Linux computers in one company network (0.3.1). Take a published version as an early one: the app has not been tried on real Windows and macOS computers or between different networks, and the installers are not signed.
 
@@ -33,6 +33,17 @@ With 0.4.0, in the same way:
 | NVIDIA decoder installed | The app uses another decoder and keeps H.264 |
 | 0.3.1 with 0.4.0 | Works in both directions |
 
+On simulated networks, 1920×1080 with a page that scrolls; how late the picture is, median and 95th percentile:
+
+| Network | 0.4.0 | 0.5.0 |
+|---|---|---|
+| 60 ms round trip, 20 Mbit/s | 0.17 / 0.20 s | 0.17 / 0.23 s |
+| The same, 1% of the packets lost | 0.3–0.5 / 1.0 s | 0.17 / 0.25 s |
+| 80 ms, 10 Mbit/s, 3% lost | 0.8–10 / 1–10 s | 0.2–0.5 / 0.3–1.0 s |
+| 80 ms, 1.5 Mbit/s | 0.20 / 0.53 s | 0.20 / 0.27 s |
+
+Input while a file is sent, 1% lost: 60 ms instead of 660 ms (median, connection only). `scripts/weak-network.sh` repeats the measurements of the connection.
+
 Also tried by hand: connecting with code and with password, wrong password, unknown ID, busy host, clipboard in both directions, remote pointer, both languages, running in the background, starting hidden.
 
 Windows: capture, monitors, pointer position and pointer shapes were tested under Wine.
@@ -41,12 +52,13 @@ Windows: capture, monitors, pointer position and pointer shapes were tested unde
 
 - Windows and macOS on real computers. Both are compiled for each release.
 - Wayland on a real desktop
-- Different networks, mobile networks, packet loss
+- Real mobile networks, and computers in different networks
 - Days of continuous use
 
 ## Missing
 
 - Hardware video encoding, needed for the CPU goal at 1080p
+- More speed on networks that lose packets: at 1% lost, the connection only reaches 1–3 Mbit/s, so movement looks blurred
 - Sound of the system (only the microphone can be shared)
 - Homebrew: the release is prepared for it, but the tap has no access token yet
 - Signed installers, updates by themselves on Windows, crash reports

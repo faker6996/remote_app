@@ -28,6 +28,12 @@ const VI = {
   "Remove from the list": "Xoá khỏi danh sách",
   "Remove {0} from the list": "Xoá {0} khỏi danh sách",
 
+  "Give it a name": "Đặt tên",
+  "Change the name": "Đổi tên",
+  "Name {0}": "Đặt tên cho {0}",
+  "Name of {0}": "Tên của {0}",
+  "Name, such as “Office”": "Tên, ví dụ “Máy công ty”",
+
   // Access
   Access: "Quyền truy cập",
   "Decide who may connect to this device.": "Chọn ai được kết nối tới máy này.",
@@ -79,6 +85,21 @@ const VI = {
   "Like the system": "Theo hệ thống",
   Light: "Sáng",
   Dark: "Tối",
+
+  "New version": "Có bản mới",
+  Version: "Phiên bản",
+  "Version {0} is available. Update the other device, too.": "Đã có bản {0}. Hãy cập nhật cả máy kia.",
+  "This is the latest version.": "Đây là bản mới nhất.",
+  "Checking...": "Đang kiểm tra...",
+  "Cannot reach GitHub. Try again later.": "Không kết nối được tới GitHub. Hãy thử lại sau.",
+  "Check now": "Kiểm tra ngay",
+  Download: "Tải về",
+  "What is new": "Có gì mới",
+  "Look for new versions": "Tự tìm bản mới",
+  "Asks GitHub when the app starts and every few hours.": "Hỏi GitHub khi mở ứng dụng và vài giờ một lần.",
+  "Run this in a terminal, then quit the app and open it again:":
+    "Chạy lệnh này trong cửa sổ dòng lệnh, rồi thoát hẳn ứng dụng và mở lại:",
+  Copy: "Chép",
 
   // Host session
   "Use your mouse and keyboard": "Dùng chuột và bàn phím của bạn",

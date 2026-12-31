@@ -112,7 +112,7 @@ Thứ tự phụ thuộc: `0 → 1 → 2 → 3 → 4`. Giai đoạn 5, 6, 7 ch�
 - [x] **3.4** Đã kết thúc phiên khi PeerConnection báo hỏng, mất khoảng 30 giây (GĐ 1). Còn lại: heartbeat để phát hiện nhanh hơn; tự nối lại bằng ICE restart, giữ nguyên quyền của phiên. **Ghi chú:** nối lại bằng kết nối mới kèm khoá bí mật của phiên, không dùng ICE restart. Phát hiện mất kết nối sau 8 giây.
 - [x] **3.5** Sửa trao đổi ICE: tách chiều gửi và nhận. Candidate đến sớm hơn offer/answer được giữ lại thay vì bị mất (làm cùng GĐ 1).
 - [x] **3.6** Tự điều chỉnh bitrate/FPS theo RTT, mất gói và độ dài hàng đợi. **Ghi chú:** chỉ chỉnh bitrate theo tốc độ gửi thực tế; FPS tự giảm khi mạng chậm.
-- [ ] **3.7** Thử nghiệm sớm: so kênh `video` với RTP track ở mất gói 1%, 3%, 5% (`tc netem`). Chọn phương án tốt hơn trước khi sang GĐ 4. **Ghi chú:** chưa làm.
+- [ ] **3.7** Thử nghiệm sớm: so kênh `video` với RTP track ở mất gói 1%, 3%, 5% (`tc netem`). Chọn phương án tốt hơn trước khi sang GĐ 4. **Ghi chú:** đã đo kênh `video` với `scripts/weak-network.sh` và chỉnh ở 0.5.0 (RACK, chia đều kênh, hàng chờ ngắn). Chưa so với RTP: khi mất gói 1%, kênh hiện chỉ đạt 1–3 Mbit/s.
 - [x] **3.8** Đánh giá nâng cấp `webrtc` 0.11. **Ghi chú:** đã lên 0.21.
 
 **Xong khi:** gửi file 1 GB, độ trễ chuột tăng không quá 20 ms; mất mạng 10 giây tự nối lại được.
@@ -177,7 +177,7 @@ Thứ tự phụ thuộc: `0 → 1 → 2 → 3 → 4`. Giai đoạn 5, 6, 7 ch�
 - [x] **7.3** TURN (coturn) với tài khoản ngắn hạn do signaling cấp, thay cho mật khẩu cố định trong biến môi trường.
 - [~] **7.4** Docker Compose: signaling + coturn + reverse proxy TLS; cảnh báo khi dịch vụ ngừng. **Ghi chú:** chưa có cảnh báo khi dịch vụ ngừng.
 - [~] **7.5** Bộ cài: MSI/NSIS, DMG, DEB/RPM/AppImage. Ký số Windows, ký và notarize macOS. **Ghi chú:** workflow tạo bộ cài, chưa ký số.
-- [ ] **7.6** Tự cập nhật có chữ ký, kênh beta/stable, quay lại bản cũ được. **Ghi chú:** chưa làm.
+- [ ] **7.6** Tự cập nhật có chữ ký, kênh beta/stable, quay lại bản cũ được. **Ghi chú:** 0.5.0 báo khi có bản mới; việc cài vẫn làm bằng tay.
 - [ ] **7.7** Báo lỗi crash chỉ khi người dùng đồng ý; tài liệu quyền riêng tư. **Ghi chú:** chưa làm.
 
 **Xong khi:** cài từ bộ cài trên máy sạch, kết nối qua hai mạng khác nhau, kể cả khi buộc đi qua TURN.

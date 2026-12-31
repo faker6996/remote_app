@@ -59,7 +59,14 @@ Codec speed:
 cargo bench -p rd-codec
 ```
 
-GitHub Actions runs all of this except the benchmark on Linux, Windows and macOS.
+The connection on weak networks, simulated on Linux without root:
+
+```bash
+scripts/weak-network.sh
+FILE=1 scripts/weak-network.sh      # while a file is sent
+```
+
+GitHub Actions runs all of this except the measurements on Linux, Windows and macOS.
 
 ## Update libraries
 
