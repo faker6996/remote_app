@@ -1,46 +1,149 @@
-# Remote Desktop
+<div align="center">
+  <img src="rd-desktop/src-tauri/icons/128x128@2x.png" width="96" alt="" />
+  <h1>Remote Desktop</h1>
+  <p>See and control another computer, over an encrypted connection and your own server.<br />Free and open source, for Linux, macOS and Windows.</p>
 
-Remote control for Windows, macOS and Linux, built with Rust, Tauri and React. Devices connect directly and encrypted; you can run your own server.
+  <p>
+    <a href="https://github.com/faker6996/remote_app/releases/latest"><img src="https://img.shields.io/github/v/release/faker6996/remote_app?label=release&color=0e4a4f" alt="Latest release" /></a>
+    <img src="https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-555" alt="Linux, macOS and Windows" />
+    <a href="#license"><img src="https://img.shields.io/badge/license-MIT%20or%20Apache--2.0-555" alt="MIT or Apache 2.0 license" /></a>
+  </p>
 
-![Entering the ID of another computer, comparing the code on both screens, accepting, and typing in a text editor on the other computer](docs/images/demo.gif)
+  <p>
+    <a href="#install">Install</a> ·
+    <a href="#set-the-server">Server</a> ·
+    <a href="#connect-to-another-computer">Connect</a> ·
+    <a href="#send-a-file">Files</a> ·
+    <a href="#security-and-privacy">Security</a> ·
+    <a href="#development">Development</a>
+  </p>
 
-**Status:** 0.3.0, in development. It has been tested on Linux with X11. The Windows and macOS versions still need tests on real computers. See [PROJECT_STATUS.md](PROJECT_STATUS.md).
+  <img src="docs/images/demo.gif" width="820" alt="Entering the ID of another computer, comparing the code on both screens, accepting, and typing in a text editor on the other computer" />
+</div>
 
-## What it does
+## Features
 
-- Shows and controls another screen, with several monitors, H.264 video and JPEG as a fallback
-- Asks before a connection and shows the same 6-digit code on both devices, or lets you in with a password
-- Lets the host decide about mouse and keyboard, clipboard, files and microphone for each session
-- Sends files in both directions and shares the text clipboard
-- Reconnects by itself after a network failure
-- Stays reachable in the tray and starts with the system, if you want that
-- Works in English and Vietnamese, with a light and a dark look
+- **Control another computer.** Its screen, mouse and keyboard, with several monitors and the real mouse pointer.
+- **Know who is there.** Both screens show the same 6-digit code before anyone gets in.
+- **Decide what others may do.** The host allows mouse and keyboard, clipboard, files and microphone for each session.
+- **Reach your own computer.** Set a password to connect without anyone at the other end.
+- **Send files and copied text.** In both directions; received files are only saved after a confirmation.
+- **Stay connected.** Sessions come back by themselves after a network failure.
+- **Run your own server.** It introduces the two computers to each other and never sees the screen.
+- **English and Vietnamese**, with a light and a dark look.
+
+> [!NOTE]
+> Version 0.3 is young. It has been used on Linux with X11. The Windows and macOS versions pass automatic checks, but have hardly been used on real computers yet. [Project status](PROJECT_STATUS.md)
+
+## Install
+
+### Linux (Ubuntu 24.04 or newer, Debian 13)
+
+Add the APT repository, so that updates arrive with the rest of your system:
+
+```bash
+URL=https://faker6996.github.io/remote_app/apt
+KEY=/usr/share/keyrings/remote-desktop.asc
+
+sudo curl -fsSLo "$KEY" "$URL/key.asc"
+echo "deb [signed-by=$KEY] $URL stable main" \
+  | sudo tee /etc/apt/sources.list.d/remote-desktop.list
+
+sudo apt update && sudo apt install remote-desktop
+```
+
+### macOS (13 or newer)
+
+```bash
+brew install --cask faker6996/tap/remote-desktop
+```
+
+The app is not signed by Apple. If macOS blocks it the first time, choose **Open Anyway** in System Settings, **Privacy & Security**.
+
+### Windows
+
+Download the `*-setup.exe` installer from the [latest release](https://github.com/faker6996/remote_app/releases/latest) and run it. The installer is not signed: if Windows warns about it, choose **More info**, then **Run anyway**.
+
+<details>
+<summary><b>Update, install from a file, or uninstall</b></summary>
+
+| System | Update | Install from a [release](https://github.com/faker6996/remote_app/releases/latest) file | Uninstall |
+| :--- | :--- | :--- | :--- |
+| Ubuntu, Debian | `sudo apt update && sudo apt install remote-desktop` | `sudo apt install ./Remote.Desktop_*_amd64.deb` | `sudo apt remove remote-desktop` |
+| Fedora | Install the newer file | `sudo dnf install ./Remote.Desktop-*.x86_64.rpm` | `sudo dnf remove remote-desktop` |
+| macOS | `brew upgrade --cask remote-desktop` | Open the `.dmg` and drag **Remote Desktop** into **Applications** | `brew uninstall --cask remote-desktop` |
+| Windows | Run the newer installer | Run the `*-setup.exe` installer | **Settings**, **Apps** |
+
+`SHA256SUMS` in each release has the checksums of the files.
+
+</details>
+
+## Set the server
+
+The two computers find each other through a small server. There is no public one, so [run your own](docs/deployment.md) with Docker. To try it within your own network, start `cargo run --release -p rd-signaling` in this repository on one computer.
+
+Then open **Settings** in the app on both computers and enter the address, such as `wss://rd.example.com`, or `ws://192.168.1.10:3030` in your own network.
+
+## Connect to another computer
+
+1. Open the app on both computers. Each one shows its own ID.
+2. Enter the ID of the other computer and click **Connect**.
+3. Compare the code on the two screens. If it is the same, the other person clicks **Accept**.
+
+To reach a computer when nobody is there, set an **Access password** on it first. Enter that password together with the ID. Under **Settings** you can also keep the app running when its window is closed, and start it with the computer.
+
+During a session, the bar at the top has these:
+
+| Button | What it does |
+| :--- | :--- |
+| **Send keys** | Sends combinations that your own system would catch, such as <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>Delete</kbd> |
+| **View** | Quality, fit to window or actual size, video format |
+| **Send a file** | Offers a file to the other computer |
+| **Full screen** | Uses the whole screen |
+| **Disconnect** | Ends the session |
+
+The person at the other computer sees all the time who is connected and what they may do, and can end the session with one click.
+
+## Send a file
+
+<div align="center">
+  <img src="docs/images/send-file.gif" width="820" alt="Choosing a file during a session, accepting it on the other computer, and the message that it was saved" />
+</div>
+
+Both sides can send files. A file lands in the **Downloads** folder and never replaces an existing one.
+
+## Security and privacy
+
+- Screen, input, clipboard and files travel encrypted between the two computers. If they cannot reach each other directly, the server passes the encrypted data on.
+- The 6-digit code reveals whether someone placed themselves between the two computers. Decline if it differs.
+- The access password itself is never sent. The host keeps only a value to check it, in the keychain of the system, and too many wrong attempts lock access for a while.
+- The microphone is off unless the host allows it for the session.
+- The app sends no usage data.
+
+The systems ask for permissions themselves: **macOS** for **Screen Recording** and **Accessibility** on the computer that is shown, **Linux on Wayland** for the screen to share.
+
+[How it works](docs/architecture.md)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/home-dark.png">
   <img alt="The start screen: the ID of this device on the left, six boxes for the ID of the other device on the right" src="docs/images/home-light.png">
 </picture>
 
-## Try it
+## Development
 
-You need Rust 1.92 or newer and Node.js 22.
+Remote Desktop is built with [Tauri 2](https://tauri.app), Rust and React. You need Rust 1.92 or newer and Node.js 22.
 
 ```bash
 scripts/setup.sh         # libraries on Debian and Ubuntu, npm packages
 scripts/quick-dev.sh     # signaling server and app
 ```
 
-Start the app on a second device, open Settings and enter the address of the first computer (`ws://192.168.1.10:3030`) as the server. Then type the ID that the first app shows.
-
-macOS asks for the permissions "Screen Recording" and "Accessibility" on the host. Wayland asks which screen to share.
-
-## Documentation
-
 | | |
-|---|---|
+| :--- | :--- |
 | [Architecture](docs/architecture.md) | How the parts work together, security |
 | [Protocol](docs/protocol.md) | Messages between the devices and the server |
-| [Development](docs/development.md) | Build, test, update libraries, release |
+| [Development](docs/development.md) | Build, test, update libraries |
+| [Releasing](docs/releasing.md) | Publish a version for APT, Homebrew and Windows |
 | [Deployment](docs/deployment.md) | Run your own server with TLS and TURN |
 | [Production plan](docs/PRODUCTION_PLAN.md) | What is done and what is missing (Vietnamese) |
 | [Changelog](CHANGELOG.md) | |

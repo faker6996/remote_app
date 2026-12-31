@@ -17,7 +17,7 @@ import { SettingsDialog } from "./components/SettingsDialog";
 import { defaultLanguage, setLanguage, t, tMessage, type Language } from "./i18n";
 import { useTheme } from "./theme";
 
-const DEFAULT_SERVER = import.meta.env.VITE_SIGNALING_URL ?? "ws://localhost:3030";
+const DEFAULT_SERVER = import.meta.env.VITE_SIGNALING_URL || "ws://localhost:3030";
 const MAX_RECENT = 5;
 
 export default function App() {

@@ -36,6 +36,11 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "category": "Utility",
+    "homepage": "https://github.com/faker6996/remote_app",
+    "license": "MIT OR Apache-2.0",
+    "shortDescription": "See and control another computer",
+    "longDescription": "Shows the screen of another computer and lets you use its mouse and keyboard, share the clipboard and send files. Connections are direct and encrypted.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -43,6 +48,11 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
+    "macOS": {
+      "minimumSystemVersion": "13.0",
+      "signingIdentity": "-",
+      "entitlements": "Entitlements.plist"
+    },
     "linux": {
       "deb": {
         "depends": ["libpipewire-0.3-0", "libasound2"],

@@ -73,10 +73,4 @@ Some versions are held back because newer ones need a newer Rust than 1.92:
 
 ## Release
 
-1. Set the version in `Cargo.toml`, `rd-desktop/package.json`, `rd-desktop/src-tauri/Cargo.toml` and `tauri.conf.json`, and describe the changes in `CHANGELOG.md`.
-2. Set the repository variable `SIGNALING_URL` once, such as `wss://rd.example.com`.
-3. Push a tag such as `v0.3.0`. The workflow builds the installers and attaches them to a draft release.
-
-On Linux, H.264 needs the GStreamer plugins that the `.deb` recommends; without them the app uses JPEG. In the `.rpm` the names of the required packages have not been tested.
-
-The installers are not signed. Windows and macOS warn about them until certificates are added.
+See [Release a version](releasing.md).

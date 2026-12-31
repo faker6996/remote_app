@@ -2,7 +2,7 @@
 
 Version 0.3.0, in development. Updated on 2026-12-30.
 
-The app works from end to end on Linux with X11. It is not ready for a public release: it has not been tried on real Windows and macOS computers or over the internet, and the installers are not signed.
+The app works from end to end on Linux with X11. Take a published version as an early one: the app has not been tried on real Windows and macOS computers or over the internet, and the installers are not signed.
 
 ## Tested
 
@@ -37,7 +37,7 @@ Windows: capture, monitors, pointer position and pointer shapes were tested unde
 
 - Hardware video encoding, needed for the CPU goal at 1080p
 - Sound of the system (only the microphone can be shared)
-- Signed installers, automatic updates, crash reports
+- Signed installers, updates by themselves on Windows, crash reports
 - Resuming interrupted files
 - A hint when the system keychain stays locked at the start: password access is then off until the password is set again
 - A public server; [Deployment](docs/deployment.md) explains how to run one

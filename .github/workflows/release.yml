@@ -1,30 +1,59 @@
-# Builds the installers. They are not signed yet, so Windows and macOS warn before opening them.
-# On a tag they are attached to a draft release, for someone to check and publish.
+# When master has a version without a tag: tests, builds the installers and publishes them as a GitHub
+# release, in the APT repository on GitHub Pages and in the Homebrew tap.
+# Started by hand, it only builds the installers.
+# See docs/releasing.md for the secrets. A part without its secret is skipped.
 name: Release
 
 on:
   push:
-    tags: ["v*"]
+    branches: [master]
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      tag: ${{ steps.check.outputs.tag }}
+      publish: ${{ steps.check.outputs.publish }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 0
+      - name: Look whether this version is published already
+        id: check
+        run: |
+          version=$(jq -r .version rd-desktop/src-tauri/tauri.conf.json)
+          released=$(git rev-parse -q --verify "refs/tags/v$version^{commit}" || true)
+          publish=false
+          # The same commit again completes a release after a failed or skipped part
+          if [ "$GITHUB_EVENT_NAME" = push ] && { [ -z "$released" ] || [ "$released" = "$GITHUB_SHA" ]; }; then
+            publish=true
+          fi
+          printf '%s\n' "version=$version" "tag=v$version" "publish=$publish" | tee -a "$GITHUB_OUTPUT"
+
   installers:
+    needs: version
+    if: needs.version.outputs.publish == 'true' || github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: ubuntu-24.04
-            bundles: deb,rpm,appimage
+            bundles: deb,rpm
+            target: ""
           - os: windows-latest
             bundles: msi,nsis
-          - os: macos-latest
-            bundles: dmg
-            target: universal-apple-darwin
+            target: ""
     runs-on: ${{ matrix.os }}
-    steps:
+    steps: &build
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - name: Install libraries
         if: runner.os == 'Linux'
@@ -35,8 +64,12 @@ jobs:
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: 22
-      - run: npm ci
+      - run: npm ci && npm run build
         working-directory: rd-desktop
+        shell: bash
+      - run: cargo test --workspace --locked
+      - run: cargo test --locked
+        working-directory: rd-desktop/src-tauri
       - name: Build
         working-directory: rd-desktop
         shell: bash
@@ -47,8 +80,7 @@ jobs:
           BUNDLES: ${{ matrix.bundles }}
         run: |
           if [ -z "$VITE_SIGNALING_URL" ]; then
-            echo "Set the repository variable SIGNALING_URL first" >&2
-            exit 1
+            echo "::warning::SIGNALING_URL is not set, so people have to enter a server in the settings of the app"
           fi
           npx tauri build --bundles "$BUNDLES" ${TARGET:+--target "$TARGET"}
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
@@ -58,25 +90,122 @@ jobs:
           path: |
             rd-desktop/src-tauri/target/**/bundle/**/*.deb
             rd-desktop/src-tauri/target/**/bundle/**/*.rpm
-            rd-desktop/src-tauri/target/**/bundle/**/*.AppImage
             rd-desktop/src-tauri/target/**/bundle/**/*.msi
             rd-desktop/src-tauri/target/**/bundle/**/*-setup.exe
             rd-desktop/src-tauri/target/**/bundle/**/*.dmg
 
-  draft:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: installers
+  # On its own, because GitHub is sometimes short of macOS computers: the others do not wait for it
+  installer-macos:
+    needs: version
+    if: needs.version.outputs.publish == 'true' || github.event_name == 'workflow_dispatch'
+    strategy:
+      matrix:
+        include:
+          - os: macos-latest
+            bundles: dmg
+            target: universal-apple-darwin
+    runs-on: ${{ matrix.os }}
+    steps: *build
+
+  release:
+    if: needs.version.outputs.publish == 'true'
+    needs: [version, installers]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ needs.version.outputs.tag }}
     steps:
-      - env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          pattern: installers-*
+          path: files
+      - name: Publish the release
         run: |
-          gh run download "$GITHUB_RUN_ID" --dir files
-          cd files
-          find . -type f -exec mv -t . {} +
-          sha256sum -- *.* > SHA256SUMS
-          gh release create "$TAG" --draft --verify-tag --title "$TAG" --generate-notes -- *.* SHA256SUMS
+          # The .dmg follows in the job "macos", which also adds its checksum
+          rm -rf files/installers-macOS
+          mkdir assets
+          find files -type f -exec mv -t assets {} +
+          cd assets
+          # GitHub turns spaces into dots, and the checksums have to match the names of the downloads
+          for file in *" "*; do [ -e "$file" ] && mv "$file" "${file// /.}"; done
+          sha256sum -- * > SHA256SUMS
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" --clobber -- *
+          else
+            gh release create "$TAG" --target "$GITHUB_SHA" --title "$TAG" --generate-notes -- *
+          fi
+
+  apt:
+    if: needs.version.outputs.publish == 'true'
+    needs: [version, release]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    env:
+      APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
+      APT_GPG_PASSPHRASE: ${{ secrets.APT_GPG_PASSPHRASE }}
+    steps:
+      - if: env.APT_GPG_PRIVATE_KEY == ''
+        run: echo "::warning::APT_GPG_PRIVATE_KEY is not set, so the APT repository was not updated"
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          name: installers-Linux
+          path: files
+      - name: Build the repository
+        if: env.APT_GPG_PRIVATE_KEY != ''
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y dpkg-dev apt-utils
+          mkdir site
+          scripts/build-apt-repo.sh "$(find "$PWD/files" -name '*.deb')" "$PWD/site/apt"
+      - uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5
+        if: env.APT_GPG_PRIVATE_KEY != ''
+      - uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4
+        if: env.APT_GPG_PRIVATE_KEY != ''
+        with:
+          path: site
+      - uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4
+        id: deploy
+        if: env.APT_GPG_PRIVATE_KEY != ''
+
+  macos:
+    if: needs.version.outputs.publish == 'true'
+    needs: [version, release, installer-macos]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ needs.version.outputs.tag }}
+      VERSION: ${{ needs.version.outputs.version }}
+      HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          name: installers-macOS
+          path: files
+      - name: Add the .dmg to the release and to the Homebrew tap
+        run: |
+          dmg=Remote.Desktop_${VERSION}_universal.dmg
+          mv "$(find files -name '*.dmg')" "$dmg"
+          gh release download "$TAG" --pattern SHA256SUMS
+          grep -v '\.dmg$' SHA256SUMS > sums || true
+          sha256sum -- "$dmg" >> sums
+          mv sums SHA256SUMS
+          gh release upload "$TAG" --clobber -- "$dmg" SHA256SUMS
+          if [ -z "$HOMEBREW_TAP_TOKEN" ]; then
+            echo "::warning::HOMEBREW_TAP_TOKEN is not set, so the Homebrew tap was not updated"
+            exit
+          fi
+          scripts/publish-homebrew.sh "$VERSION" "$dmg" "https://github.com/$GH_REPO/releases/download/$TAG/$dmg"
